@@ -100,7 +100,7 @@ public sealed class SearchHit
 
     public string KindLabel => Kind switch
     {
-        ItemKind.User => "you",
+        ItemKind.User => Session.IsSubagent ? "prompt" : "you",
         ItemKind.Assistant => Session.Agent.Speaker().ToLowerInvariant(),
         ItemKind.Thinking => "thinking",
         ItemKind.Tool => "tool",
@@ -108,15 +108,20 @@ public sealed class SearchHit
     };
 }
 
+/// <summary>Which matches a search lists. All also covers the injected context no other group does.</summary>
+public enum ResultGroup { All, You, Assistant, Tools }
+
 /// <summary>
-/// MatchedPaths covers every session containing the term, including ones whose hits fell
+/// MatchedPaths covers every session containing a listed match, including ones whose hits fell
 /// past the display cap — the session list uses it, so it must not be derived from Hits.
+/// Counts holds the matches in every group, listed or not, indexed by <see cref="ResultGroup"/>.
 /// </summary>
 public sealed record SearchOutcome(
     List<SearchHit> Hits,
     int TotalMatches,
     HashSet<string> MatchedPaths,
-    bool Truncated)
+    bool Truncated,
+    int[] Counts)
 {
     public int SessionsMatched => MatchedPaths.Count;
 }
@@ -136,45 +141,58 @@ public sealed class SearchEngine
     public const int MinQueryLength = 2;
 
     /// <summary>One search runs at a time: a cancelled one finishes the files it is on before the next starts.</summary>
-    public SearchOutcome Search(string query, IReadOnlyList<SessionVM> sessions, int max, CancellationToken ct)
+    public SearchOutcome Search(string query, IReadOnlyList<SessionVM> sessions, int max, CancellationToken ct,
+                                ResultGroup group = ResultGroup.All)
     {
         var needle = query.Trim();
-        var found = new (List<SearchHit> Hits, int Total)[sessions.Count];
+        var found = new (List<SearchHit> Hits, int[] Counts)[sessions.Count];
 
         if (needle.Length >= MinQueryLength)
             lock (_searching)
                 // Indexing is mostly waiting on the \\wsl.localhost share, so files are read in parallel.
                 Parallel.For(0, sessions.Count, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
-                             i => found[i] = SearchOne(sessions[i], needle, max));
+                             i => found[i] = SearchOne(sessions[i], needle, max, group));
 
-        var total = found.Sum(f => f.Total);
+        var counts = Enum.GetValues<ResultGroup>().Select(g => found.Sum(f => f.Counts?[(int)g] ?? 0)).ToArray();
+        var total = counts[(int)group];
         return new SearchOutcome(
-            found.Where(f => f.Total > 0).SelectMany(f => f.Hits).Take(max).ToList(),
+            found.SelectMany(f => f.Hits ?? []).Take(max).ToList(),
             total,
-            sessions.Where((_, i) => found[i].Total > 0).Select(s => s.Path).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            total > max);
+            sessions.Where((_, i) => found[i].Hits is { Count: > 0 }).Select(s => s.Path).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            total > max,
+            counts);
     }
 
-    private (List<SearchHit> Hits, int Total) SearchOne(SessionVM session, string needle, int max)
+    private static ResultGroup GroupOf(ItemKind kind, bool inSubagent) => kind switch
+    {
+        ItemKind.User => inSubagent ? ResultGroup.Assistant : ResultGroup.You, // a subagent is prompted by its parent
+        ItemKind.Assistant or ItemKind.Thinking => ResultGroup.Assistant,
+        ItemKind.Tool => ResultGroup.Tools,
+        _ => ResultGroup.All,
+    };
+
+    private (List<SearchHit> Hits, int[] Counts) SearchOne(SessionVM session, string needle, int max, ResultGroup listed)
     {
         var index = _indexes.GetOrAdd(session.Path, path => new SessionIndex(path, session.Agent));
         // The poll already knows each file's size; opening them all to ask again takes seconds.
         if (index.Offset != session.Length) index.Pump();
 
         var hits = new List<SearchHit>();
-        var total = 0;
+        var counts = new int[Enum.GetValues<ResultGroup>().Length];
         foreach (var record in index.Records)
         {
             var at = record.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
             if (at < 0) continue;
-            total++;
-            if (hits.Count < max) hits.Add(Build(session, record, at, needle.Length));
+            var group = GroupOf(record.Kind, session.IsSubagent);
+            counts[(int)ResultGroup.All]++;
+            if (group != ResultGroup.All) counts[(int)group]++;
+            if (hits.Count < max && (listed == ResultGroup.All || listed == group)) hits.Add(Build(session, record, at, needle.Length));
         }
 
         // Every search visits every session, so evicting the least recently used would always
         // drop the ones wanted next. Keep the first that fit; re-read the rest.
         if (_indexes.Values.Sum(i => i.Chars) > CharBudget) Forget(session.Path);
-        return (hits, total);
+        return (hits, counts);
     }
 
     /// <summary>Drops a session's index; a later search rebuilds it if the file is still there.</summary>

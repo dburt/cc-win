@@ -157,6 +157,19 @@ public sealed class ProjectVM : Observable
     }
 }
 
+/// <summary>One of the buttons above the search results: a group of matches and how many it holds.</summary>
+public sealed class ResultGroupVM(ResultGroup group, Action onSelected) : Observable
+{
+    private int _count;
+    private bool _selected = group == ResultGroup.All;
+
+    public ResultGroup Group => group;
+    public string Label => group.ToString();
+    public string Text => $"{Label} {Count:N0}";
+    public int Count { get => _count; set { if (Set(ref _count, value)) Raise(nameof(Text)); } }
+    public bool IsSelected { get => _selected; set { if (Set(ref _selected, value) && value) onSelected(); } }
+}
+
 public sealed class MainViewModel : Observable
 {
     private readonly DispatcherTimer _timer;
@@ -214,7 +227,7 @@ public sealed class MainViewModel : Observable
         _searchDebounce = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(280) };
         _searchDebounce.Tick += (_, _) => { _searchDebounce.Stop(); _ = RunContentSearchAsync(); };
 
-        SearchResults.CollectionChanged += (_, _) => Raise(nameof(HasSearchResults));
+        ResultGroups = Enum.GetValues<ResultGroup>().Select(g => new ResultGroupVM(g, () => SelectResultGroup(g))).ToList();
     }
 
     public ObservableCollection<ProjectVM> Projects { get; } = new();
@@ -294,9 +307,20 @@ public sealed class MainViewModel : Observable
 
     public ObservableCollection<SearchHit> SearchResults { get; } = new();
 
-    public bool HasSearchResults => SearchResults.Count > 0;
+    public List<ResultGroupVM> ResultGroups { get; }
+    private ResultGroup _resultGroup;
+
+    private void SelectResultGroup(ResultGroup group)
+    {
+        _resultGroup = group;
+        foreach (var g in ResultGroups) g.IsSelected = g.Group == group;
+        QueueContentSearch();
+    }
+
+    /// <summary>True even when the chosen group is empty, so there is still a way to pick another.</summary>
+    public bool HasSearched => SearchSummary.Length > 0;
     public bool IsSearching { get => _searching; private set => Set(ref _searching, value); }
-    public string SearchSummary { get => _searchSummary; private set => Set(ref _searchSummary, value); }
+    public string SearchSummary { get => _searchSummary; private set { if (Set(ref _searchSummary, value)) Raise(nameof(HasSearched)); } }
 
     public bool ShowThinking { get => _showThinking; set { if (Set(ref _showThinking, value)) RefreshTimelineView(); } }
     public bool ShowTools { get => _showTools; set { if (Set(ref _showTools, value)) RefreshTimelineView(); } }
@@ -514,13 +538,15 @@ public sealed class MainViewModel : Observable
         var cancel = _searchCancel = new CancellationTokenSource();
         var token = cancel.Token;
 
+        var group = _resultGroup;
+
         // Newest first, so the most relevant sessions fill the result cap.
         var targets = _sessions.Values.Where(s => IsShown(s.Agent)).OrderByDescending(s => s.LastWriteUtc).ToList();
 
         SearchOutcome outcome;
         try
         {
-            outcome = await Task.Run(() => _search.Search(query, targets, MaxHits, token), token);
+            outcome = await Task.Run(() => _search.Search(query, targets, MaxHits, token, group), token);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception ex)
@@ -535,6 +561,7 @@ public sealed class MainViewModel : Observable
 
         SearchResults.Clear();
         foreach (var hit in outcome.Hits) SearchResults.Add(hit);
+        foreach (var g in ResultGroups) g.Count = outcome.Counts[(int)g.Group];
 
         _contentMatches = outcome.MatchedPaths;
         ApplySessionFilter();
@@ -560,6 +587,13 @@ public sealed class MainViewModel : Observable
             case ItemKind.Notice: ShowNotices = true; break;
         }
         if (!string.IsNullOrEmpty(TranscriptFilter)) TranscriptFilter = "";
+
+        // The match is inside the row, so a closed one would hide what was searched for.
+        if (hit.Ordinal < Timeline.Count)
+        {
+            if (Timeline[hit.Ordinal] is ToolItem tool) tool.IsExpanded = true;
+            if (Timeline[hit.Ordinal] is ThinkingItem thinking) thinking.IsExpanded = true;
+        }
 
         Follow = false;
         ScrollToItemRequested?.Invoke(this, hit.Ordinal);

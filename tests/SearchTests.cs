@@ -69,6 +69,27 @@ public sealed class SearchTests : IDisposable
     }
 
     [Fact]
+    public void Lists_one_group_but_counts_them_all()
+    {
+        var fact = Write("a", "needle", "needle");
+        File.AppendAllText(fact.Path, """{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"needle"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"needle"}}]}}""" + "\n");
+        var sessions = new[] { Session(fact with { Length = new FileInfo(fact.Path).Length }), Session(Write("b", "needle")) };
+
+        var outcome = _engine.Search("needle", sessions, 300, default, ResultGroup.Tools);
+
+        Assert.Equal(ItemKind.Tool, Assert.Single(outcome.Hits).Kind);
+        Assert.Equal([5, 3, 1, 1], outcome.Counts);
+        Assert.Equal(1, outcome.SessionsMatched);
+    }
+
+    [Fact]
+    public void A_subagents_prompt_is_not_yours()
+    {
+        var outcome = Search("needle", Session(Write("agent-1", "needle") with { ParentId = "a" }));
+        Assert.Equal([1, 0, 1, 0], outcome.Counts);
+    }
+
+    [Fact]
     public void A_cancelled_search_does_not_spoil_the_next()
     {
         var session = Session(Write("a", "needle"));

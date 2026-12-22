@@ -42,6 +42,8 @@ public sealed class UserItem : TimelineItem
     public List<string> Images { get; init; } = new();
     public bool HasImages => Images.Count > 0;
     public override string CopyText => Text;
+    /// <summary>A subagent's prompts come from the agent that started it.</summary>
+    public string Speaker => IsSidechain ? "Prompt" : "You";
     public UserItem Seal() { Search = Text.ToLowerInvariant(); return this; }
 }
 
