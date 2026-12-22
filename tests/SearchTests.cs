@@ -58,6 +58,17 @@ public sealed class SearchTests : IDisposable
     }
 
     [Fact]
+    public void Finds_punctuation_and_accents_in_tool_input()
+    {
+        var fact = Write("a");
+        var pastThePreview = new string('x', 300);
+        File.WriteAllText(fact.Path, $$$"""{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"tool_use","id":"t","name":"Write","input":{"content":"{{{pastThePreview}}} it's <b>café</b>"} }]} }""" + "\n");
+        var session = Session(fact with { Length = new FileInfo(fact.Path).Length });
+
+        Assert.Equal(1, Search("it's <b>café", session).TotalMatches);
+    }
+
+    [Fact]
     public void A_cancelled_search_does_not_spoil_the_next()
     {
         var session = Session(Write("a", "needle"));
