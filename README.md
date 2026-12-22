@@ -144,7 +144,8 @@ A few things worth knowing about the format, since they shape what you see:
 ## How search works
 
 There is no persisted index. The first search over a session parses it once into plain-text
-records; later searches only read the bytes the file has grown by, reusing the same tail
+records, several files at a time; later searches only open files that have grown, and read just
+the new bytes, reusing the same tail
 reader as the transcript view. That reuse is load-bearing rather than incidental: because the
 index is produced by the *same* timeline builder, a hit's ordinal is exactly the transcript
 item's ordinal, which is what lets a result scroll to the right message.
@@ -154,7 +155,7 @@ Two consequences worth knowing:
 - A tool's output arrives in a later record than its call, so the builder raises an event when
   it pairs them and the index rewrites that record — otherwise tool output would be missing
   from search until the app restarted.
-- Retained text is capped (128M characters). The newest sessions are kept, and any that do not
+- Retained text is capped (256M characters, roughly 600 MB). The newest sessions are kept, and any that do not
   fit are re-read by each search. Results are capped at 300 per query, and the summary line
   says so explicitly rather than quietly truncating.
 

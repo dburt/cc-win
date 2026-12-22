@@ -1,4 +1,4 @@
-using System.IO;
+using System.Collections.Concurrent;
 using System.Text;
 
 namespace ClaudeSessions;
@@ -42,6 +42,7 @@ public sealed class SessionIndex
 
     public IReadOnlyList<IndexRecord> Records => _records;
     public long Chars { get; private set; }
+    public long Offset => _tail.Offset;
 
     /// <summary>Reads whatever has been appended since the last call. Cheap when nothing changed.</summary>
     public void Pump()
@@ -126,55 +127,58 @@ public sealed record SearchOutcome(
 /// </summary>
 public sealed class SearchEngine
 {
-    private readonly Dictionary<string, SessionIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SessionIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _searching = new();
 
     /// <summary>Rough ceiling on transcript text retained between searches.</summary>
-    private const long CharBudget = 128_000_000;
+    private const long CharBudget = 256_000_000;
 
     public const int MinQueryLength = 2;
 
+    /// <summary>One search runs at a time: a cancelled one finishes the files it is on before the next starts.</summary>
     public SearchOutcome Search(string query, IReadOnlyList<SessionVM> sessions, int max, CancellationToken ct)
     {
-        var hits = new List<SearchHit>();
         var needle = query.Trim();
+        var found = new (List<SearchHit> Hits, int Total)[sessions.Count];
+
+        if (needle.Length >= MinQueryLength)
+            lock (_searching)
+                // Indexing is mostly waiting on the \\wsl.localhost share, so files are read in parallel.
+                Parallel.For(0, sessions.Count, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+                             i => found[i] = SearchOne(sessions[i], needle, max));
+
+        var total = found.Sum(f => f.Total);
+        return new SearchOutcome(
+            found.Where(f => f.Total > 0).SelectMany(f => f.Hits).Take(max).ToList(),
+            total,
+            sessions.Where((_, i) => found[i].Total > 0).Select(s => s.Path).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            total > max);
+    }
+
+    private (List<SearchHit> Hits, int Total) SearchOne(SessionVM session, string needle, int max)
+    {
+        var index = _indexes.GetOrAdd(session.Path, path => new SessionIndex(path, session.Agent));
+        // The poll already knows each file's size; opening them all to ask again takes seconds.
+        if (index.Offset != session.Length) index.Pump();
+
+        var hits = new List<SearchHit>();
         var total = 0;
-        var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (needle.Length < MinQueryLength) return new SearchOutcome(hits, 0, matched, false);
-
-        foreach (var session in sessions)
+        foreach (var record in index.Records)
         {
-            ct.ThrowIfCancellationRequested();
-
-            SessionIndex index;
-            try
-            {
-                if (!_indexes.TryGetValue(session.Path, out index!))
-                    _indexes[session.Path] = index = new SessionIndex(session.Path, session.Agent);
-                index.Pump();
-            }
-            catch (IOException) { continue; }
-
-            foreach (var record in index.Records)
-            {
-                var at = record.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-                if (at < 0) continue;
-
-                total++;
-                matched.Add(session.Path);
-                if (hits.Count < max) hits.Add(Build(session, record, at, needle.Length));
-            }
-
-            // Every search visits every session in the same order, so evicting the least recently used
-            // would always drop the ones wanted next. Keep the first that fit; re-read the rest.
-            if (_indexes.Values.Sum(i => i.Chars) > CharBudget) Forget(session.Path);
+            var at = record.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) continue;
+            total++;
+            if (hits.Count < max) hits.Add(Build(session, record, at, needle.Length));
         }
 
-        return new SearchOutcome(hits, total, matched, total > hits.Count);
+        // Every search visits every session, so evicting the least recently used would always
+        // drop the ones wanted next. Keep the first that fit; re-read the rest.
+        if (_indexes.Values.Sum(i => i.Chars) > CharBudget) Forget(session.Path);
+        return (hits, total);
     }
 
     /// <summary>Drops a session's index; a later search rebuilds it if the file is still there.</summary>
-    public void Forget(string path) => _indexes.Remove(path);
+    public void Forget(string path) => _indexes.TryRemove(path, out _);
 
     private static SearchHit Build(SessionVM session, IndexRecord record, int at, int length)
     {

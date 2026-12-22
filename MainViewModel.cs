@@ -397,7 +397,7 @@ public sealed class MainViewModel : Observable
             if (rosterChanged) PlaceSessions();
 
             if (pending.Count > 0)
-                await Task.Run(() => Parallel.ForEach(pending, new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                await Task.Run(() => Parallel.ForEach(pending, new ParallelOptions { MaxDegreeOfParallelism = 8 },
                                                       p => p.Session.Pump(p.Fact)));
 
             foreach (var (session, _) in pending)
