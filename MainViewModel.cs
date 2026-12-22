@@ -16,6 +16,7 @@ public sealed class SessionVM : Observable
     private readonly SessionTail _tail;
     private bool _visible = true;
     private bool _expanded;
+    private bool _treeSelected;
     private string? _givenTitle;
 
     public SessionVM(FileFact fact, ProjectVM project)
@@ -23,6 +24,7 @@ public sealed class SessionVM : Observable
         Path = fact.Path;
         Project = project;
         ParentId = fact.ParentId;
+        SpawnKey = fact.SpawnKey;
         _givenTitle = fact.Title;
         Root = fact.Root;
         Agent = fact.Agent;
@@ -42,6 +44,7 @@ public sealed class SessionVM : Observable
     public ProjectVM Project { get; }
 
     public string? ParentId { get; }
+    public string? SpawnKey { get; }
     public bool IsSubagent => ParentId is not null;
     public SessionVM? Parent { get; set; }
     /// <summary>The list this session sits in: its project's, or its parent session's.</summary>
@@ -55,6 +58,16 @@ public sealed class SessionVM : Observable
     public bool IsVisible { get => _visible; set => Set(ref _visible, value); }
 
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
+
+    /// <summary>Highlighted in the session list.</summary>
+    public bool IsSelected { get => _treeSelected; set => Set(ref _treeSelected, value); }
+
+    /// <summary>Opens everything this session is nested in, so the list can show it.</summary>
+    public void Reveal()
+    {
+        Project.IsExpanded = true;
+        for (var above = Parent; above is not null; above = above.Parent) above.IsExpanded = true;
+    }
 
     public string Title => string.IsNullOrWhiteSpace(_givenTitle) ? Digest.DisplayTitle : _givenTitle;
     public string ShortId => SessionId.Length >= 8 ? SessionId[..8] : SessionId;
@@ -108,6 +121,7 @@ public sealed class ProjectVM : Observable
 {
     private bool _visible = true;
     private bool _expanded = true;
+    private bool _treeSelected;
 
     public ProjectVM(string dir, string root)
     {
@@ -128,6 +142,7 @@ public sealed class ProjectVM : Observable
 
     public bool IsVisible { get => _visible; set => Set(ref _visible, value); }
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
+    public bool IsSelected { get => _treeSelected; set => Set(ref _treeSelected, value); }
 
     public string Name => System.IO.Path.GetFileName(DisplayPath.TrimEnd('/', '\\')) is { Length: > 0 } n ? n : DisplayPath;
     public string CountText => $"{Sessions.Count(s => s.IsVisible)}";
@@ -211,6 +226,7 @@ public sealed class MainViewModel : Observable
         ExpandAllToolsCommand = new RelayCommand(() => SetToolExpansion(true));
         CollapseAllToolsCommand = new RelayCommand(() => SetToolExpansion(false));
 
+        OpenSessionCommand = new RelayCommand(p => { if (p is SessionVM session) Selected = session; });
         JumpCommand = new RelayCommand(p => { if (p is SearchHit hit) _ = JumpAsync(hit); });
         ClearSearchCommand = new RelayCommand(() => SessionFilter = "");
         CycleThemeCommand = new RelayCommand(() => Theme = Theme switch
@@ -243,6 +259,7 @@ public sealed class MainViewModel : Observable
     public ICommand ExpandAllToolsCommand { get; }
     public ICommand CollapseAllToolsCommand { get; }
     public ICommand JumpCommand { get; }
+    public ICommand OpenSessionCommand { get; }
     public ICommand ClearSearchCommand { get; }
     public ICommand CycleThemeCommand { get; }
 
@@ -262,7 +279,14 @@ public sealed class MainViewModel : Observable
         get => _selected;
         set
         {
+            var previous = _selected;
             if (!Set(ref _selected, value)) return;
+            if (previous is not null) previous.IsSelected = false;
+            if (value is not null)
+            {
+                value.Reveal();
+                value.IsSelected = true;
+            }
             Raise(nameof(HasSelection));
             Raise(nameof(SelectedDetail));
             _load = LoadTranscriptAsync();
@@ -418,7 +442,12 @@ public sealed class MainViewModel : Observable
                 if (ReferenceEquals(Selected, session)) Selected = null;
             }
 
-            if (rosterChanged) PlaceSessions();
+            if (rosterChanged)
+            {
+                PlaceSessions();
+                LinkSubagents(Timeline);
+                Raise(nameof(SelectedDetail));
+            }
 
             if (pending.Count > 0)
                 await Task.Run(() => Parallel.ForEach(pending, new ParallelOptions { MaxDegreeOfParallelism = 8 },
@@ -625,6 +654,7 @@ public sealed class MainViewModel : Observable
             foreach (var item in _builder.Consume(entry))
                 items.Add(item);
 
+        LinkSubagents(items);
         SwapTimeline(items);
         if (Follow) ScrollToEndRequested?.Invoke(this, EventArgs.Empty);
     }
@@ -646,8 +676,18 @@ public sealed class MainViewModel : Observable
             }
 
         if (added == 0) return;
+        LinkSubagents(Timeline);
         Raise(nameof(VisibleCountText));
         if (Follow) ScrollToEndRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Connects each call that started a subagent to that subagent's own transcript.</summary>
+    private void LinkSubagents(IEnumerable<TimelineItem> items)
+    {
+        if (Selected is not { Subagents.Count: > 0 } session) return;
+        var started = session.Subagents.Where(s => s.SpawnKey is not null).ToLookup(s => s.SpawnKey);
+        foreach (var tool in items.OfType<ToolItem>())
+            if (tool.SpawnKey is not null) tool.Subagent = started[tool.SpawnKey].FirstOrDefault();
     }
 
     private void SwapTimeline(ObservableCollection<TimelineItem> items)
@@ -876,6 +916,7 @@ public sealed class SessionDetail
         SessionId = s.SessionId;
         Path = s.Path;
         Location = s.RootLabel;
+        Parent = s.Parent;
         VersionLabel = $"{s.Agent.Product()} version";
         Cwd = s.CwdText;
         Branch = string.IsNullOrEmpty(d.GitBranch) ? "—" : d.GitBranch!;
@@ -910,6 +951,8 @@ public sealed class SessionDetail
 
     public string Title { get; }
     public string SessionId { get; }
+    public SessionVM? Parent { get; }
+    public bool HasParent => Parent is not null;
     public string Path { get; }
     public string Location { get; }
     public string Cwd { get; }

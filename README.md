@@ -13,7 +13,8 @@ Codex writes under `~/.codex/sessions`, and tails them as they grow, so a sessio
   `\\wsl.localhost`. Sessions are grouped by project, whichever tool ran them, and sorted
   most-recent-first; the **Claude** and **Codex** pills above the list hide either.
 - **Subagents nest under the session that started them.** Each has its own transcript, tokens
-  and cost; the parent's details show what its subagents cost on top of its own.
+  and cost; the parent's details show what its subagents cost on top of its own. The call that
+  started a subagent has an **Open subagent** link, and the subagent links back.
 - **Live tailing.** A one-second poll reads only the bytes appended since the last read, so a
   running session appears turn by turn. A green dot marks sessions written to in the last two
   minutes; **Follow** keeps the view pinned to the newest message and releases automatically
@@ -128,7 +129,8 @@ A few things worth knowing about the format, since they shape what you see:
   is lossy for directories that contain real dashes. The app prefers the authoritative `cwd`
   recorded at the start of a transcript and only falls back to decoding the folder name.
 - Subagents are in `<session id>/subagents/agent-*.jsonl`, each with a `.meta.json` beside it
-  holding its description.
+  holding its description, the id of the call that started it, and its parent if that was
+  another subagent.
 
 ### Codex
 

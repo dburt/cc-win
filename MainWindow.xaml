@@ -240,7 +240,14 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
+                            <Button Grid.Column="3" Content="Open subagent" Style="{StaticResource LinkButton}"
+                                    ToolTip="{Binding Subagent.Title}"
+                                    Visibility="{Binding HasSubagent, Converter={StaticResource B2V}}"
+                                    Command="{Binding DataContext.OpenSessionCommand,
+                                              RelativeSource={RelativeSource AncestorType=Window}}"
+                                    CommandParameter="{Binding Subagent}"/>
                             <TextBlock Grid.Column="0" Text="{Binding Name}"
                                        Foreground="{DynamicResource ToolBrush}" FontSize="11.5"
                                        FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -250,7 +257,7 @@
                                        FontFamily="{StaticResource MonoFont}" FontSize="11"
                                        Foreground="{DynamicResource MutedBrush}"
                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="3" Text="{Binding StatusGlyph}" FontSize="11"
+                            <TextBlock Grid.Column="4" Text="{Binding StatusGlyph}" FontSize="11"
                                        Margin="10,0,0,0" VerticalAlignment="Center">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -824,6 +831,12 @@
                             <TextBlock Text="{Binding Location}" Style="{StaticResource Caption}"/>
                             <TextBlock Text="·" Style="{StaticResource Caption}" Margin="6,0"/>
                             <TextBlock Text="{Binding Model}" Style="{StaticResource Caption}"/>
+                            <Button Content="Open parent session" Style="{StaticResource LinkButton}"
+                                    ToolTip="{Binding Parent.Title}"
+                                    Visibility="{Binding HasParent, Converter={StaticResource B2V}}"
+                                    Command="{Binding DataContext.OpenSessionCommand,
+                                              RelativeSource={RelativeSource AncestorType=Window}}"
+                                    CommandParameter="{Binding Parent}"/>
                         </StackPanel>
                     </StackPanel>
                     </DockPanel>

@@ -13,6 +13,9 @@ public sealed class ContentBlock
     public string? ToolUseId;
     public ToolInput Input;
 
+    /// <summary>Identifies the subagent this call starts, if it starts one.</summary>
+    public string? SpawnKey;
+
     /// <summary>Kept only for a tool that is parsed into a rendering of its own.</summary>
     public string? InputJson;
     public string? InputPreview;
@@ -214,6 +217,7 @@ public static class EntryParser
                     Kind = "tool_use",
                     ToolName = Str(p, "name") ?? "tool",
                     ToolUseId = Str(p, "id"),
+                    SpawnKey = Str(p, "id"),
                 };
                 if (p.TryGetProperty("input", out var input))
                 {

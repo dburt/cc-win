@@ -4,10 +4,13 @@ using System.Text.Json;
 
 namespace ClaudeSessions;
 
-/// <summary>One transcript file as the last scan saw it. ParentId is set only for a subagent's.</summary>
+/// <summary>
+/// One transcript file as the last scan saw it. ParentId is set only for a subagent's, and SpawnKey
+/// then matches the <see cref="ToolItem.SpawnKey"/> of the call that started it.
+/// </summary>
 public sealed record FileFact(
     string Path, string ProjectDir, string Root, long Length, DateTime LastWriteUtc,
-    Agent Agent, string SessionId, string? ParentId = null, string? Title = null);
+    Agent Agent, string SessionId, string? ParentId = null, string? Title = null, string? SpawnKey = null);
 
 /// <summary>
 /// Lists every transcript under the history roots. Runs once a second, and nearly all its time is
@@ -57,23 +60,30 @@ public static class Scanner
 
         foreach (var file in folder.EnumerateFiles("*.jsonl", Recursive))
             if (file.Length > 0)
+            {
+                var meta = MetaOf(file.FullName);
                 facts.Add(new FileFact(file.FullName, projectDir, root, file.Length, file.LastWriteTimeUtc,
                                        Agent.Claude, System.IO.Path.GetFileNameWithoutExtension(file.Name),
-                                       ParentId: session.Name, Title: SubagentTitle(file.FullName)));
+                                       meta?.ParentAgentId is { } agent ? $"agent-{agent}" : session.Name,
+                                       meta?.Title, meta?.ToolUseId));
+            }
         return facts;
     }
 
-    private static readonly ConcurrentDictionary<string, string> SubagentTitles = new();
+    /// <summary>What the .meta.json beside a subagent's transcript says. ParentAgentId is set when another subagent started it.</summary>
+    private sealed record SubagentMeta(string? Title, string? ToolUseId, string? ParentAgentId);
 
-    /// <summary>The task description, from the .meta.json written beside a subagent's transcript.</summary>
-    private static string? SubagentTitle(string path)
+    private static readonly ConcurrentDictionary<string, SubagentMeta> SubagentMetas = new();
+
+    private static SubagentMeta? MetaOf(string path)
     {
-        if (SubagentTitles.TryGetValue(path, out var known)) return known;
+        if (SubagentMetas.TryGetValue(path, out var known)) return known;
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllBytes(System.IO.Path.ChangeExtension(path, ".meta.json")));
-            var title = Json.Str(doc.RootElement, "description") ?? Json.Str(doc.RootElement, "agentType");
-            return title is null ? null : SubagentTitles[path] = title;
+            var meta = doc.RootElement;
+            return SubagentMetas[path] = new SubagentMeta(Json.Str(meta, "description") ?? Json.Str(meta, "agentType"),
+                                                          Json.Str(meta, "toolUseId"), Json.Str(meta, "parentAgentId"));
         }
         catch { return null; }
     }
@@ -102,7 +112,7 @@ public static class Scanner
             yield return new FileFact(
                 file.FullName, System.IO.Path.Combine(projects, Discovery.EncodeProjectFolder(head.Cwd)), root,
                 file.Length, file.LastWriteTimeUtc, Agent.Codex, head.Id, head.ParentId,
-                titles.GetValueOrDefault(head.Id) ?? head.AgentName);
+                titles.GetValueOrDefault(head.Id) ?? head.AgentName, head.AgentName);
         }
 
         try { return InParallel(new DirectoryInfo(root).GetFiles("rollout-*", Recursive), Describe); }

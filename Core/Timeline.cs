@@ -76,6 +76,7 @@ public sealed class ToolItem : TimelineItem
     private string _result = "";
     private bool _isError, _pending = true;
     private List<string> _images = new();
+    private SessionVM? _subagent;
 
     public override ItemKind Kind => ItemKind.Tool;
     public string Name { get; init; } = "";
@@ -83,6 +84,11 @@ public sealed class ToolItem : TimelineItem
     public string Input { get; init; } = "";
     public bool IsDiff { get; init; }
     public string? ToolUseId { get; init; }
+    public string? SpawnKey { get; init; }
+
+    /// <summary>The subagent this call started, once its transcript has been found.</summary>
+    public SessionVM? Subagent { get => _subagent; set { if (Set(ref _subagent, value)) Raise(nameof(HasSubagent)); } }
+    public bool HasSubagent => Subagent is not null;
 
     /// <summary>Set only for a ReportFindings call, which gets its own presentation.</summary>
     public FindingsReport? Report { get; init; }
@@ -298,6 +304,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                         Input = Cap(b.Input.Text, 20_000),
                         IsDiff = b.Input.IsDiff,
                         ToolUseId = b.ToolUseId,
+                        SpawnKey = b.SpawnKey,
                         Report = FindingsReport.TryParse(b.ToolName ?? "", b.InputJson),
                     }.Seal();
                     if (b.ToolUseId is { } id) _openTools[id] = tool;

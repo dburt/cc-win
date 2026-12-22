@@ -174,7 +174,9 @@ public sealed class CodexParser : ITranscriptParser
             // "wait" only polls a command that is reported in full as its own item.
             case "function_call" when Str(p, "name") is { } name && name != "wait":
                 var args = Arguments(Str(p, "arguments"));
-                return new Entry { Type = "assistant", Blocks = { Call(Str(p, "call_id"), name, args.Preview, args.Text) } };
+                var call = Call(Str(p, "call_id"), name, args.Preview, args.Text);
+                if (name == "spawn_agent") call.SpawnKey = args.TaskName;
+                return new Entry { Type = "assistant", Blocks = { call } };
 
             case "function_call_output" when Str(p, "call_id") is { } id:
                 var images = new List<string>();
@@ -214,18 +216,18 @@ public sealed class CodexParser : ITranscriptParser
                                 || text.StartsWith("# AGENTS.md instructions"));
 
     /// <summary>Messages between agents are encrypted on disk; say so instead of showing the ciphertext.</summary>
-    private static (string Preview, string Text) Arguments(string? raw)
+    private static (string Preview, string Text, string? TaskName) Arguments(string? raw)
     {
-        if (string.IsNullOrEmpty(raw)) return ("", "");
+        if (string.IsNullOrEmpty(raw)) return ("", "", null);
         try
         {
-            if (JsonNode.Parse(raw) is not JsonObject o) return (Single(raw), raw);
+            if (JsonNode.Parse(raw) is not JsonObject o) return (Single(raw), raw, null);
             foreach (var key in o.Select(kv => kv.Key).ToList())
                 if (o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.StartsWith("gAAAA")) o[key] = "[encrypted]";
             using var doc = JsonDocument.Parse(o.ToJsonString());
-            return (EntryParser.PreviewOf(doc.RootElement), ToolInput.Read("", doc.RootElement).Text);
+            return (EntryParser.PreviewOf(doc.RootElement), ToolInput.Read("", doc.RootElement).Text, Str(doc.RootElement, "task_name"));
         }
-        catch (JsonException) { return (Single(raw), raw); }
+        catch (JsonException) { return (Single(raw), raw, null); }
     }
 
     private Entry Tool(JsonElement item, string name, string preview, string input, string output,
