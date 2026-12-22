@@ -805,6 +805,15 @@
                         BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="0,0,0,1"
                         Visibility="{Binding HasSelection, Converter={StaticResource B2V}}"
                         DataContext="{Binding SelectedDetail}">
+                    <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Your messages" Style="{StaticResource Caption}" VerticalAlignment="Center"
+                                   Margin="12,0,4,0"/>
+                        <Button Content="↑" Style="{StaticResource GhostButton}" Click="OnPreviousMessage"
+                                ToolTip="Previous message you wrote (Alt+↑)" AutomationProperties.Name="Previous message"/>
+                        <Button Content="↓" Style="{StaticResource GhostButton}" Click="OnNextMessage"
+                                ToolTip="Next message you wrote (Alt+↓)" AutomationProperties.Name="Next message"/>
+                    </StackPanel>
                     <StackPanel>
                         <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"
                                    TextTrimming="CharacterEllipsis"/>
@@ -817,6 +826,7 @@
                             <TextBlock Text="{Binding Model}" Style="{StaticResource Caption}"/>
                         </StackPanel>
                     </StackPanel>
+                    </DockPanel>
                 </Border>
 
                 <ListBox x:Name="TranscriptList" Grid.Row="1"

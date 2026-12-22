@@ -135,13 +135,56 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    /// <summary>Brings a search hit into view and parks it near the top, not scrolled off-screen.</summary>
+    /// <summary>How far below the top of the transcript a jumped-to item is parked.</summary>
+    private const double ParkAt = 90;
+
+    /// <summary>
+    /// The last item jumped to and where that left the scroll bar. Until it moves again, that item
+    /// is the current one — near the end of a transcript it cannot be parked in the usual place.
+    /// </summary>
+    private (object Item, double Offset)? _parked;
+
+    private void OnPreviousMessage(object sender, RoutedEventArgs e) => StepMessage(-1);
+    private void OnNextMessage(object sender, RoutedEventArgs e) => StepMessage(+1);
+
+    /// <summary>Moves to the previous or next message the person wrote; past the last one, to the end.</summary>
+    private void StepMessage(int direction)
+    {
+        var items = TranscriptList.Items;
+        var i = CurrentIndex() + direction;
+        while (i >= 0 && i < items.Count && items[i] is not UserItem) i += direction;
+        if (i < 0) return;
+
+        _vm.Follow = false;
+        if (i < items.Count) ScrollToItem(items[i]);
+        else ScrollToEnd();
+    }
+
+    /// <summary>Index of the item at the parking line, or -1 when the transcript is above its first.</summary>
+    private int CurrentIndex()
+    {
+        if (FindScroller() is not { } scroller) return -1;
+        if (_parked is { } p && Math.Abs(p.Offset - scroller.VerticalOffset) < 1 && TranscriptList.Items.IndexOf(p.Item) is >= 0 and var at)
+            return at;
+
+        var current = -1;
+        for (var i = 0; i < TranscriptList.Items.Count; i++)
+            if (TranscriptList.ItemContainerGenerator.ContainerFromIndex(i) is FrameworkElement { IsVisible: true } row
+                && row.TransformToAncestor(scroller).Transform(default).Y <= ParkAt + 1)
+                current = i;
+        return current;
+    }
+
     private void ScrollToOrdinal(int ordinal)
+    {
+        if (ordinal >= 0 && ordinal < _vm.Timeline.Count) ScrollToItem(_vm.Timeline[ordinal]);
+    }
+
+    /// <summary>Brings an item into view and parks it near the top, not scrolled off-screen.</summary>
+    private void ScrollToItem(object item)
     {
         Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, () =>
         {
-            if (ordinal < 0 || ordinal >= _vm.Timeline.Count) return;
-            var item = _vm.Timeline[ordinal];
 
             _suppressFollowChange = true;
             try
@@ -155,7 +198,9 @@ public partial class MainWindow : Window
                     && TranscriptList.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement container)
                 {
                     var offset = container.TransformToAncestor(scroller).Transform(default).Y;
-                    scroller.ScrollToVerticalOffset(scroller.VerticalOffset + offset - 90);
+                    scroller.ScrollToVerticalOffset(scroller.VerticalOffset + offset - ParkAt);
+                    TranscriptList.UpdateLayout();
+                    _parked = (item, scroller.VerticalOffset);
                 }
             }
             catch (InvalidOperationException) { /* container recycled mid-scroll */ }
@@ -218,6 +263,11 @@ public partial class MainWindow : Window
         {
             SessionSearch.Focus();
             SessionSearch.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.System && e.SystemKey is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            StepMessage(e.SystemKey == Key.Up ? -1 : +1);
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)

@@ -38,6 +38,7 @@ Codex writes under `~/.codex/sessions`, and tails them as they grow, so a sessio
   session scrolled to that exact message. Sessions whose *content* matched stay listed in the
   tree even when their titles do not. The **All / You / Assistant / Tools** buttons count the
   matches in each group and list just that one.
+- **Jump between your own messages** with `Alt+↑` / `Alt+↓`, or the arrows above the transcript.
 - **Filters** — `Ctrl+F` searches within the open transcript, and the Thinking / Tools /
   System pills control how much detail is shown. API errors always stay visible.
 - **A reading view, light or dark.** Message bodies are set in a serif face with generous line
