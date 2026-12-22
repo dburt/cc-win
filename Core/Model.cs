@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using static ClaudeSessions.Json;
 
 namespace ClaudeSessions;
 
@@ -18,74 +19,15 @@ public sealed class ContentBlock
 
 public sealed class Usage
 {
-    public long Input, Output, CacheCreate, CacheRead;
+    /// <summary>CacheCreate1h is the part of CacheCreate written with the dearer one-hour lifetime.</summary>
+    public long Input, Output, CacheCreate, CacheCreate1h, CacheRead;
+    public bool IsFast;
     public long Total => Input + Output + CacheCreate + CacheRead;
 
     public void Add(Usage o)
     {
         Input += o.Input; Output += o.Output;
-        CacheCreate += o.CacheCreate; CacheRead += o.CacheRead;
-    }
-
-    /// <summary>Null when the model isn't in the pricing table — never guess a rate.</summary>
-    public double? EstimateCostUsd(string? model)
-    {
-        if (ModelPricing.Find(model) is not { } rate) return null;
-        return Input / 1_000_000.0 * rate.InputPerMTok
-             + Output / 1_000_000.0 * rate.OutputPerMTok
-             + CacheCreate / 1_000_000.0 * rate.InputPerMTok * ModelPricing.CacheWriteMultiplier
-             + CacheRead / 1_000_000.0 * rate.InputPerMTok * ModelPricing.CacheReadMultiplier;
-    }
-}
-
-/// <summary>
-/// Hardcoded USD-per-million-token rates, keyed by model-id prefix (snapshot dates and
-/// dateless aliases both start with the family prefix). Cache write/read costs aren't tracked
-/// per model — Anthropic applies the same 1.25x / 0.1x multiplier on input price across the
-/// catalog, so they're derived rather than duplicated. Snapshot: platform.claude.com pricing,
-/// August 2026. Update this table when new models ship.
-/// </summary>
-public static class ModelPricing
-{
-    public const double CacheWriteMultiplier = 1.25;
-    public const double CacheReadMultiplier = 0.1;
-
-    /// <summary>Static USD→AUD rate — not live, update occasionally.</summary>
-    public const double UsdToAud = 1.55;
-
-    private static readonly (string Prefix, double InputPerMTok, double OutputPerMTok)[] Rates =
-        new (string Prefix, double InputPerMTok, double OutputPerMTok)[]
-        {
-            ("claude-fable-5", 10, 50),
-            ("claude-mythos-5", 10, 50),
-            ("claude-mythos-preview", 10, 50),
-            ("claude-opus-5", 5, 25),
-            ("claude-opus-4-8", 5, 25),
-            ("claude-opus-4-7", 5, 25),
-            ("claude-opus-4-6", 5, 25),
-            ("claude-opus-4-5", 5, 25),
-            ("claude-opus-4-1", 15, 75),
-            ("claude-opus-4-", 15, 75),      // dated Opus 4 snapshot, e.g. claude-opus-4-20250514
-            ("claude-3-opus", 15, 75),
-            ("claude-sonnet-5", 2, 10),
-            ("claude-sonnet-4-6", 3, 15),
-            ("claude-sonnet-4-5", 3, 15),
-            ("claude-sonnet-4-", 3, 15),     // dated Sonnet 4 snapshot
-            ("claude-3-7-sonnet", 3, 15),
-            ("claude-3-5-sonnet", 3, 15),
-            ("claude-3-sonnet", 3, 15),
-            ("claude-haiku-4-5", 1, 5),
-            ("claude-3-5-haiku", 0.8, 4),
-            ("claude-3-haiku", 0.25, 1.25),
-        }.OrderByDescending(r => r.Prefix.Length).ToArray();
-
-    public static (double InputPerMTok, double OutputPerMTok)? Find(string? model)
-    {
-        if (string.IsNullOrEmpty(model)) return null;
-        foreach (var r in Rates)
-            if (model.StartsWith(r.Prefix, StringComparison.OrdinalIgnoreCase))
-                return (r.InputPerMTok, r.OutputPerMTok);
-        return null;
+        CacheCreate += o.CacheCreate; CacheCreate1h += o.CacheCreate1h; CacheRead += o.CacheRead;
     }
 }
 
@@ -95,8 +37,14 @@ public sealed class Entry
     public string Type = "";
     public string? Uuid, ParentUuid, SessionId, Cwd, GitBranch, Version;
     public string? Model, Role, Subtype, Effort, Slug, Title, LastPrompt, ErrorCode;
+
+    /// <summary>Id of the API response this came from. One response is split over several records.</summary>
+    public string? MessageId;
+
+    /// <summary>Who a user-role record is really from: "human", "peer", "task-notification"…</summary>
+    public string? Origin;
     public DateTimeOffset? Timestamp;
-    public bool IsSidechain, IsMeta, IsApiError;
+    public bool IsSidechain, IsMeta, IsApiError, IsCompactSummary;
     public int? DurationMs;
     public Usage? Usage;
     public List<ContentBlock> Blocks = new();
@@ -106,6 +54,15 @@ public sealed class Entry
 
 public static class EntryParser
 {
+    /// <summary>
+    /// The record types the app uses. Everything else is Claude Code's own bookkeeping, some of it
+    /// (api-request-blob) a second copy of the conversation, so its content is never built.
+    /// </summary>
+    private static readonly HashSet<string> Known = new(StringComparer.Ordinal)
+    {
+        "user", "assistant", "system", "ai-title", "custom-title", "last-prompt",
+    };
+
     public static Entry? Parse(string line)
     {
         if (string.IsNullOrWhiteSpace(line)) return null;
@@ -122,9 +79,13 @@ public static class EntryParser
 
     private static Entry FromRoot(JsonElement r)
     {
+        var type = Str(r, "type") ?? "";
+        var queued = type == "attachment" ? QueuedMessage(r) : null;
+        if (queued is null && !Known.Contains(type)) return new Entry { Type = type };
+
         var e = new Entry
         {
-            Type = Str(r, "type") ?? "",
+            Type = queued is null ? type : "user",
             Uuid = Str(r, "uuid"),
             ParentUuid = Str(r, "parentUuid"),
             SessionId = Str(r, "sessionId") ?? Str(r, "session_id"),
@@ -134,12 +95,14 @@ public static class EntryParser
             Subtype = Str(r, "subtype"),
             Effort = Str(r, "effort"),
             Slug = Str(r, "slug"),
-            Title = Str(r, "aiTitle"),
+            Title = Str(r, "customTitle") ?? Str(r, "aiTitle"),
             LastPrompt = Str(r, "lastPrompt"),
             ErrorCode = Str(r, "error"),
             IsSidechain = Bool(r, "isSidechain"),
             IsMeta = Bool(r, "isMeta"),
             IsApiError = Bool(r, "isApiErrorMessage"),
+            IsCompactSummary = Bool(r, "isCompactSummary"),
+            Origin = OriginOf(r),
         };
 
         if (r.TryGetProperty("timestamp", out var ts) && ts.ValueKind == JsonValueKind.String
@@ -153,24 +116,69 @@ public static class EntryParser
         if (r.TryGetProperty("content", out var topContent) && topContent.ValueKind == JsonValueKind.String)
             e.Blocks.Add(new ContentBlock { Kind = "text", Text = topContent.GetString() });
 
+        if (queued is { } q)
+        {
+            e.IsMeta = Bool(q, "isMeta");
+            e.Origin = OriginOf(q);
+            if (q.TryGetProperty("prompt", out var prompt)) ReadContent(prompt, e.Blocks);
+        }
+
         if (r.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.Object)
         {
+            e.MessageId = Str(m, "id");
             e.Role = Str(m, "role");
             e.Model = Str(m, "model");
             if (m.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
                 e.Usage = ReadUsage(u);
 
-            if (m.TryGetProperty("content", out var c))
-            {
-                if (c.ValueKind == JsonValueKind.String)
-                    e.Blocks.Add(new ContentBlock { Kind = "text", Text = c.GetString() });
-                else if (c.ValueKind == JsonValueKind.Array)
-                    foreach (var p in c.EnumerateArray())
-                        if (ReadBlock(p) is { } b) e.Blocks.Add(b);
-            }
+            if (m.TryGetProperty("content", out var c)) ReadContent(c, e.Blocks);
         }
 
+        if (e.Type == "user")
+            foreach (var b in e.Blocks)
+                if (b.Kind == "text") b.Text = AsTyped(b.Text);
+
         return e;
+    }
+
+    /// <summary>
+    /// A message sent while Claude was mid-turn is never written as a user record — only as a
+    /// queued_command attachment. Returns that attachment, or null for any other kind.
+    /// </summary>
+    private static JsonElement? QueuedMessage(JsonElement r)
+        => Obj(r, "attachment") is { } a && Str(a, "type") == "queued_command" ? a : null;
+
+    private static string? OriginOf(JsonElement o)
+        => Obj(o, "origin") is { } origin ? Str(origin, "kind") : null;
+
+    private static void ReadContent(JsonElement c, List<ContentBlock> into)
+    {
+        if (c.ValueKind == JsonValueKind.String)
+            into.Add(new ContentBlock { Kind = "text", Text = c.GetString() });
+        else if (c.ValueKind == JsonValueKind.Array)
+            foreach (var p in c.EnumerateArray())
+                if (ReadBlock(p) is { } b) into.Add(b);
+    }
+
+    /// <summary>Slash commands and "!" shell lines are stored as markup; turn them back into what was typed.</summary>
+    private static string? AsTyped(string? text)
+    {
+        if (text is null) return null;
+        var t = text.AsSpan().TrimStart();
+        if (t.StartsWith("<command-name>") || t.StartsWith("<command-message>"))
+            return $"{Tag(text, "command-name")} {Tag(text, "command-args")}".Trim();
+        if (t.StartsWith("<bash-input>"))
+            return "! " + Tag(text, "bash-input");
+        return text;
+    }
+
+    private static string Tag(string text, string name)
+    {
+        var from = text.IndexOf($"<{name}>", StringComparison.Ordinal);
+        if (from < 0) return "";
+        from += name.Length + 2;
+        var to = text.IndexOf($"</{name}>", from, StringComparison.Ordinal);
+        return (to < 0 ? text[from..] : text[from..to]).Trim();
     }
 
     private static Usage ReadUsage(JsonElement u) => new()
@@ -178,7 +186,9 @@ public static class EntryParser
         Input = Num(u, "input_tokens"),
         Output = Num(u, "output_tokens"),
         CacheCreate = Num(u, "cache_creation_input_tokens"),
+        CacheCreate1h = Obj(u, "cache_creation") is { } c ? Num(c, "ephemeral_1h_input_tokens") : 0,
         CacheRead = Num(u, "cache_read_input_tokens"),
+        IsFast = Str(u, "speed") == "fast",
     };
 
     private static ContentBlock? ReadBlock(JsonElement p)
@@ -205,7 +215,7 @@ public static class EntryParser
                 if (p.TryGetProperty("input", out var input))
                 {
                     blk.InputJson = Pretty(input);
-                    blk.InputPreview = PreviewOf(blk.ToolName, input);
+                    blk.InputPreview = PreviewOf(input);
                 }
                 return blk;
 
@@ -231,7 +241,7 @@ public static class EntryParser
     }
 
     /// <summary>tool_result content is either a plain string or an array of typed parts.</summary>
-    private static string FlattenResult(JsonElement rc, List<string> images)
+    internal static string FlattenResult(JsonElement rc, List<string> images)
     {
         if (rc.ValueKind == JsonValueKind.String) return rc.GetString() ?? "";
         if (rc.ValueKind != JsonValueKind.Array) return Pretty(rc);
@@ -242,15 +252,18 @@ public static class EntryParser
             if (part.ValueKind != JsonValueKind.Object) { sb.AppendLine(part.ToString()); continue; }
             switch (Str(part, "type"))
             {
-                case "text":
+                case "text" or "input_text":
                     sb.AppendLine(Str(part, "text"));
+                    break;
+                case "input_image" when Str(part, "image_url") is { } url && url.StartsWith("data:"):
+                    images.Add(url[(url.IndexOf(',') + 1)..]);
                     break;
                 case "image":
                     if (TryImage(part, out var data)) images.Add(data);
                     else sb.AppendLine("[image]");
                     break;
                 case "tool_reference":
-                    sb.AppendLine($"[tool reference: {Str(part, "name") ?? "?"}]");
+                    sb.AppendLine($"[tool reference: {Str(part, "tool_name") ?? Str(part, "name") ?? "?"}]");
                     break;
                 default:
                     sb.AppendLine(Pretty(part));
@@ -272,8 +285,9 @@ public static class EntryParser
     }
 
     /// <summary>A one-line gist of a tool call, so the collapsed row is still informative.</summary>
-    private static string PreviewOf(string? tool, JsonElement input)
+    internal static string PreviewOf(JsonElement input)
     {
+        if (input.ValueKind == JsonValueKind.Undefined) return "";
         if (input.ValueKind != JsonValueKind.Object) return Single(input.ToString());
 
         foreach (var key in new[] { "command", "file_path", "pattern", "path", "url", "query", "prompt", "description", "skill" })
@@ -291,28 +305,4 @@ public static class EntryParser
         }
         return string.Join("  ", parts);
     }
-
-    private static string Single(string s)
-    {
-        s = s.Replace("\r", " ").Replace("\n", " ").Replace("\t", " ").Trim();
-        while (s.Contains("  ")) s = s.Replace("  ", " ");
-        return s.Length > 200 ? s[..200] + "…" : s;
-    }
-
-    private static string Pretty(JsonElement e)
-    {
-        try { return JsonSerializer.Serialize(e, PrettyOptions); }
-        catch { return e.ToString(); }
-    }
-
-    private static readonly JsonSerializerOptions PrettyOptions = new() { WriteIndented = true };
-
-    private static string? Str(JsonElement o, string name)
-        => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-
-    private static bool Bool(JsonElement o, string name)
-        => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
-
-    private static long Num(JsonElement o, string name)
-        => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : 0;
 }

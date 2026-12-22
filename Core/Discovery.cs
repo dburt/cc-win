@@ -1,10 +1,14 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace ClaudeSessions;
 
+/// <summary>A folder of transcripts, and which tool's they are.</summary>
+public sealed record HistoryRoot(string Path, Agent Agent);
+
 /// <summary>
-/// Locates ~/.claude/projects roots — on Windows itself and inside every installed WSL
+/// Locates ~/.claude/projects and ~/.codex/sessions roots — on Windows itself and inside every installed WSL
 /// distribution (reachable from Windows over the \\wsl.localhost share).
 /// </summary>
 public static class Discovery
@@ -12,36 +16,43 @@ public static class Discovery
     // Infrastructure distros that shouldn't be woken up just to look for transcripts.
     private static readonly string[] SkipDistros = { "docker-desktop", "docker-desktop-data", "rancher-desktop-data" };
 
-    public static List<string> FindRoots(IEnumerable<string>? extraRoots = null)
+    public static List<HistoryRoot> FindRoots(IEnumerable<string>? extraRoots = null)
     {
-        var roots = new List<string>();
+        var roots = new List<HistoryRoot>();
 
-        void TryAdd(string path)
+        void TryAdd(string path, Agent agent)
         {
             try
             {
-                if (Directory.Exists(path) && !roots.Contains(path, StringComparer.OrdinalIgnoreCase))
-                    roots.Add(path);
+                if (Directory.Exists(path) && !roots.Any(r => r.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
+                    roots.Add(new HistoryRoot(path, agent));
             }
             catch { /* unreachable share, permission denied — just skip */ }
         }
 
-        TryAdd(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects"));
+        void TryHome(string home)
+        {
+            TryAdd(Path.Combine(home, ".claude", "projects"), Agent.Claude);
+            TryAdd(Path.Combine(home, ".codex", "sessions"), Agent.Codex);
+        }
+
+        TryHome(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
         foreach (var distro in ListDistros())
         {
             var unc = $@"\\wsl.localhost\{distro}";
-            TryAdd(Path.Combine(unc, "root", ".claude", "projects"));
+            TryHome(Path.Combine(unc, "root"));
             try
             {
                 foreach (var home in Directory.EnumerateDirectories(Path.Combine(unc, "home")))
-                    TryAdd(Path.Combine(home, ".claude", "projects"));
+                    TryHome(home);
             }
             catch { }
         }
 
         foreach (var extra in extraRoots ?? Array.Empty<string>())
-            TryAdd(extra);
+            TryAdd(extra, Path.GetFileName(extra.TrimEnd('/', '\\')) is "sessions" or "archived_sessions"
+                              ? Agent.Codex : Agent.Claude);
 
         return roots;
     }
@@ -78,6 +89,9 @@ public static class Discovery
         if (s.StartsWith("//")) s = s[1..];          // "-mnt-c-..." -> "/mnt/c/..."
         return s;
     }
+
+    /// <summary>The folder name Claude Code would use for a working directory.</summary>
+    public static string EncodeProjectFolder(string cwd) => Regex.Replace(cwd, "[^A-Za-z0-9]", "-");
 
     public static string PrettyPath(string path)
     {

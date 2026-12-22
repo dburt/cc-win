@@ -1,18 +1,28 @@
 using System.IO;
 using System.Text;
+using ZstdSharp;
 
 namespace ClaudeSessions;
 
 /// <summary>
 /// Incremental reader over an append-only .jsonl transcript. Keeps a byte offset and an
 /// unterminated-line buffer so a partially flushed record is never handed out half-parsed.
+/// Codex compresses old rollouts to .jsonl.zst; those never grow, so they are read whole.
 /// </summary>
 public sealed class SessionTail
 {
     private long _offset;
-    private readonly List<byte> _pending = new();
+    private byte[] _pending = [];
 
-    public SessionTail(string path) => Path = path;
+    private readonly Agent _agent;
+    private ITranscriptParser _parser;
+
+    public SessionTail(string path, Agent agent)
+    {
+        Path = path;
+        _agent = agent;
+        _parser = agent.NewParser();
+    }
 
     public string Path { get; }
     public long Offset => _offset;
@@ -20,65 +30,71 @@ public sealed class SessionTail
     public void Rewind()
     {
         _offset = 0;
-        _pending.Clear();
+        _pending = [];
+        _parser = _agent.NewParser();
     }
 
-    /// <summary>Reads everything appended since the last call. Never throws on a locked file.</summary>
-    public List<Entry> ReadNew()
+    /// <summary>
+    /// Everything appended since the last call, parsed as it is enumerated so that a large file's
+    /// records are never all held at once. Enumerate it fully. Never throws on a locked file.
+    /// </summary>
+    public IEnumerable<Entry> ReadNew()
     {
-        var result = new List<Entry>();
-        byte[] chunk;
+        if (ReadAppended() is not { } chunk) yield break;
 
+        var start = 0;
+        for (int end; (end = Array.IndexOf(chunk, (byte)'\n', start)) >= 0; start = end + 1)
+            if (end > start && _parser.Parse(Encoding.UTF8.GetString(chunk, start, end - start)) is { } entry)
+                yield return entry;
+
+        _pending = chunk[start..];
+    }
+
+    /// <summary>The unterminated line left over from last time, plus whatever the file has grown by.</summary>
+    private byte[]? ReadAppended()
+    {
         try
         {
             using var fs = new FileStream(Path, FileMode.Open, FileAccess.Read,
                                           FileShare.ReadWrite | FileShare.Delete);
-            if (fs.Length < _offset) { Rewind(); }      // file was replaced or truncated
-            var available = fs.Length - _offset;
-            if (available <= 0) return result;
+            if (fs.Length < _offset) Rewind();      // file was replaced or truncated
+            var available = (int)(fs.Length - _offset);
+            if (available <= 0) return null;
 
             fs.Seek(_offset, SeekOrigin.Begin);
-            chunk = new byte[available];
-            var got = fs.ReadAtLeast(chunk, chunk.Length, throwOnEndOfStream: false);
-            if (got < chunk.Length) Array.Resize(ref chunk, got);
-            _offset += got;
-        }
-        catch (IOException) { return result; }
-        catch (UnauthorizedAccessException) { return result; }
+            var chunk = new byte[_pending.Length + available];
+            _pending.CopyTo(chunk, 0);
+            var got = fs.ReadAtLeast(chunk.AsSpan(_pending.Length), available, throwOnEndOfStream: false);
+            if (got < available) Array.Resize(ref chunk, _pending.Length + got);
 
-        _pending.AddRange(chunk);
-
-        var start = 0;
-        for (var i = 0; i < _pending.Count; i++)
-        {
-            if (_pending[i] != (byte)'\n') continue;
-            var len = i - start;
-            if (len > 0)
+            if (Path.EndsWith(".zst", StringComparison.OrdinalIgnoreCase))
             {
-                var line = Encoding.UTF8.GetString(CollectionsMarshalSpan(_pending, start, len));
-                if (EntryParser.Parse(line) is { } entry) result.Add(entry);
+                using var zstd = new Decompressor();
+                chunk = zstd.Unwrap(chunk).ToArray();
             }
-            start = i + 1;
+            _offset += got;
+            return chunk;
         }
-
-        if (start > 0) _pending.RemoveRange(0, start);
-        return result;
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ZstdException) { return null; }
     }
-
-    private static ReadOnlySpan<byte> CollectionsMarshalSpan(List<byte> list, int start, int len)
-        => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list).Slice(start, len);
 }
 
 /// <summary>Rolling summary of a session, updated one entry at a time as the file grows.</summary>
 public sealed class SessionDigest
 {
-    public string? AiTitle, Cwd, GitBranch, Version, Model, LastPrompt, FirstPrompt, Effort;
+    private readonly HashSet<string> _countedMessages = new(StringComparer.Ordinal);
+
+    public string? CustomTitle, AiTitle, StartCwd, Cwd, GitBranch, Version, Model, LastPrompt, FirstPrompt, Effort;
     public DateTimeOffset? FirstSeen, LastSeen;
     public int UserTurns, AssistantTurns, ToolCalls, Records, Errors;
     public Usage Usage { get; } = new();
+
+    /// <summary>List-price estimate, or null once any request used a model with no known price.</summary>
+    public double? CostUsd { get; private set; } = 0;
     public HashSet<string> Tools { get; } = new(StringComparer.Ordinal);
 
     public string DisplayTitle =>
+        !string.IsNullOrWhiteSpace(CustomTitle) ? CustomTitle! :
         !string.IsNullOrWhiteSpace(AiTitle) ? AiTitle! :
         !string.IsNullOrWhiteSpace(FirstPrompt) ? Trim(FirstPrompt!, 90) :
         !string.IsNullOrWhiteSpace(LastPrompt) ? Trim(LastPrompt!, 90) :
@@ -94,7 +110,11 @@ public sealed class SessionDigest
             if (LastSeen is null || t > LastSeen) LastSeen = t;
         }
 
-        if (!string.IsNullOrEmpty(e.Cwd)) Cwd = e.Cwd;
+        if (!string.IsNullOrEmpty(e.Cwd))
+        {
+            StartCwd ??= e.Cwd;
+            Cwd = e.Cwd;
+        }
         if (!string.IsNullOrEmpty(e.GitBranch)) GitBranch = e.GitBranch;
         if (!string.IsNullOrEmpty(e.Version)) Version = e.Version;
         if (!string.IsNullOrEmpty(e.Effort)) Effort = e.Effort;
@@ -105,8 +125,16 @@ public sealed class SessionDigest
                 if (!string.IsNullOrWhiteSpace(e.Title)) AiTitle = e.Title;
                 return;
 
+            case "custom-title":
+                if (!string.IsNullOrWhiteSpace(e.Title)) CustomTitle = e.Title;
+                return;
+
             case "last-prompt":
                 if (!string.IsNullOrWhiteSpace(e.LastPrompt)) LastPrompt = e.LastPrompt;
+                return;
+
+            case "turn-context":
+                Model = e.Model;
                 return;
 
             case "user":
@@ -122,10 +150,20 @@ public sealed class SessionDigest
                 return;
 
             case "assistant":
-                AssistantTurns++;
                 if (e.IsApiError) Errors++;
                 if (!string.IsNullOrEmpty(e.Model) && e.Model != "<synthetic>") Model = e.Model;
-                if (e.Usage is { } u) Usage.Add(u);
+
+                // One response is written as a record per content block, each repeating its usage.
+                if (e.MessageId is null || _countedMessages.Add(e.MessageId))
+                {
+                    if (e.MessageId is not null || e.Blocks.Any(b => b.Kind == "text")) AssistantTurns++;
+                    if (e.Usage is { Total: > 0 } u)
+                    {
+                        Usage.Add(u);
+                        CostUsd += ModelPricing.CostUsd(e.Model, u);
+                    }
+                }
+
                 foreach (var b in e.Blocks)
                     if (b.Kind == "tool_use")
                     {
@@ -152,16 +190,20 @@ public static class TranscriptRules
     /// </summary>
     public static bool IsNoise(Entry e)
     {
-        if (e.IsMeta) return true;
+        if (e.IsMeta || e.IsCompactSummary) return true;
+        if (e.Origin is not (null or "human")) return true;
         if (e.Blocks.Count == 0) return true;
         if (e.Blocks.All(b => b.Kind == "tool_result")) return true;
 
         var text = e.Blocks.FirstOrDefault(b => b.Kind == "text")?.Text?.TrimStart();
         if (text is null) return false;
 
-        return text.StartsWith("<system-reminder>", StringComparison.Ordinal)
-            || text.StartsWith("Caveat:", StringComparison.Ordinal)
-            || text.StartsWith("<local-command-stdout>", StringComparison.Ordinal)
-            || text.StartsWith("<task-notification>", StringComparison.Ordinal);
+        return NoisePrefixes.Any(p => text.StartsWith(p, StringComparison.Ordinal));
     }
+
+    private static readonly string[] NoisePrefixes =
+    {
+        "<system-reminder>", "Caveat:", "<local-command-", "<task-notification>",
+        "<bash-stdout>", "<bash-stderr>", "<artifact-content-auth", "[Request interrupted",
+    };
 }

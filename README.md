@@ -1,16 +1,19 @@
-# Claude Code — Session History
+# Claude Code + Codex — Session History
 
-A native Windows (WPF / .NET 10) app for browsing your Claude Code session history **live**.
-It reads the `.jsonl` transcripts Claude Code writes under `~/.claude/projects` and tails them
-as they grow, so a session you are running right now streams into the window as it happens.
+A native Windows (WPF / .NET 10) app for browsing your Claude Code and Codex session history
+**live**. It reads the `.jsonl` transcripts Claude Code writes under `~/.claude/projects` and
+Codex writes under `~/.codex/sessions`, and tails them as they grow, so a session you are running right now streams into the window as it happens.
 
 ![the app](docs/screenshot.png)
 
 ## What it does
 
-- **Finds every transcript automatically** — `%USERPROFILE%\.claude\projects` on Windows *and*
-  `~/.claude/projects` inside every installed WSL distro, reached over `\\wsl.localhost`.
-  Sessions are grouped by project and sorted most-recent-first.
+- **Finds every transcript automatically** — `.claude\projects` and `.codex\sessions` under
+  `%USERPROFILE%` on Windows *and* under every home in every installed WSL distro, reached over
+  `\\wsl.localhost`. Sessions are grouped by project, whichever tool ran them, and sorted
+  most-recent-first; the **Claude** and **Codex** pills above the list hide either.
+- **Subagents nest under the session that started them.** Each has its own transcript, tokens
+  and cost; the parent's details show what its subagents cost on top of its own.
 - **Live tailing.** A one-second poll reads only the bytes appended since the last read, so a
   running session appears turn by turn. A green dot marks sessions written to in the last two
   minutes; **Follow** keeps the view pinned to the newest message and releases automatically
@@ -25,7 +28,9 @@ as they grow, so a session you are running right now streams into the window as 
   one keeps its **failure scenario** — the evidence for the finding, which the terminal's
   nested-list rendering drops. The collapsed header counts the findings by verdict.
 - **Session details** — working directory, git branch, model, elapsed time, message and tool
-  counts, and cumulative input / output / cache-read / cache-write token usage.
+  counts, cumulative input / output / cache-read / cache-write token usage, and an estimated
+  cost at list prices. The estimate is not a bill: it ignores subscriptions and any requests the
+  tool did not log, and shows "—" when a model has no known price (`Core/Pricing.cs`).
 - **Full-text search across every session** — `Ctrl+K` searches message bodies, thinking,
   tool calls and tool output in every transcript it can see, not just the open one. Results
   show the matching text in context with the session and timestamp; clicking one opens that
@@ -38,10 +43,11 @@ as they grow, so a session you are running right now streams into the window as 
   appearance button cycles **Auto / Light / Dark** — Auto follows the Windows app theme — and
   the choice is remembered across launches. Switching recolours the running window, title bar
   included, without a restart.
-- **Resume in Terminal** opens a new terminal running `claude --resume <id>` for the selected
-  session, in that session's own working directory — and inside the WSL distro the transcript
-  came from, when it came from one. A login shell is used because `claude` normally lives on a
-  PATH a profile sets up, and the shell stays open after claude exits.
+- **Resume in Terminal** opens a new terminal running `claude --resume <id>` or
+  `codex resume <id>` for the selected session, in that session's own working directory — and inside the WSL distro the transcript
+  came from, when it came from one. A login shell is used because both normally live on a
+  PATH a profile sets up, and the shell stays open after the agent exits. A subagent cannot be
+  resumed on its own.
 - **Export** a transcript to Markdown, reveal the `.jsonl` in Explorer, or copy the session id
   or file path from the copy icons in the FILE details.
 
@@ -59,6 +65,8 @@ blocks launching an executable straight from a `\\wsl.localhost` path. `build.sh
 `%LOCALAPPDATA%\ClaudeSessions`.
 
 Then run `%LOCALAPPDATA%\ClaudeSessions\ClaudeSessions.exe`.
+
+`./test.sh` runs the parser tests, also with the Windows SDK.
 
 ## Shortcuts and the taskbar
 
@@ -84,7 +92,7 @@ GDI+ and some shell consumers do not decode PNG-compressed icon entries.
 | Flag | Effect |
 |---|---|
 | `--session <text>` | Open the first session whose title, id, path or model matches `<text>` |
-| `--root <dir>` | Scan an extra history folder — an archived or copied `projects` tree |
+| `--root <dir>` | Scan an extra history folder — an archived or copied `projects` tree, or a Codex one named `sessions` or `archived_sessions` |
 | `--find <text>` | Pre-fill the transcript search, so the session opens filtered and highlighted |
 | `--search <text>` | Run a full-text search across all sessions on startup |
 | `--open <n>` | With `--search`, jump straight to the nth result (0-based) |
@@ -93,7 +101,7 @@ GDI+ and some shell consumers do not decode PNG-compressed icon entries.
 
 ## How it reads the transcripts
 
-Each session is one append-only `.jsonl` file whose records are heterogeneous: `user` and
+Each Claude Code session is one append-only `.jsonl` file whose records are heterogeneous: `user` and
 `assistant` messages, plus `ai-title`, `last-prompt`, `file-history-*`, `attachment`, `mode`
 and others. The app keeps a byte offset per file and an unterminated-line buffer, so a record
 that is only half-flushed when the poll fires is never parsed until it is complete.
@@ -103,15 +111,35 @@ A few things worth knowing about the format, since they shape what you see:
 - A `tool_use` block and its `tool_result` live in **different records** — the result arrives in
   a later `user` record and is matched back by `tool_use_id`. That pairing is stateful, so it
   still works when the two records arrive in different polls.
+- One API response is split over **several records**, one per content block, each repeating the
+  same `message.id` and `usage`. Usage is counted once per id; adding up records multiplies it.
+- A message sent while Claude is mid-turn never becomes a `user` record. It exists only as an
+  `attachment` of type `queued_command`.
 - Most `user` records are not things you typed: tool results, injected `<system-reminder>`
-  context and meta turns all use the same role. These are classified as plumbing and shown
+  context, messages from other agents, compaction summaries and meta turns all use the same role. These are classified as plumbing and shown
   only under the **System** pill, which is why "messages" counts look lower than record counts.
 - `thinking` blocks are often present but carry an **empty** `thinking` string (signature only).
   Those are skipped rather than rendered as blank rows, so a session can legitimately show no
   thinking at all.
 - The project folder name is the working directory with separators replaced by dashes, which
   is lossy for directories that contain real dashes. The app prefers the authoritative `cwd`
-  recorded inside the transcript and only falls back to decoding the folder name.
+  recorded at the start of a transcript and only falls back to decoding the folder name.
+- Subagents are in `<session id>/subagents/agent-*.jsonl`, each with a `.meta.json` beside it
+  holding its description.
+
+### Codex
+
+`CodexParser` translates a rollout into the same entries, so everything after parsing is shared.
+
+- A rollout records each action twice: `response_item` lines are the raw model traffic, and
+  `item_completed` events are what Codex displays. The app shows the second. A rollout from a
+  Codex too old to write `item_completed` lists with its tokens but little or no conversation.
+- Codex runs tools from inside scripts. Each tool appears as its own row, and the script itself
+  only when it called no tool or returned a picture.
+- A subagent's file can begin with a copy of its parent's history, which is skipped.
+- Messages between agents are encrypted on disk and appear as `[encrypted]`.
+- Old rollouts are compressed to `.jsonl.zst`, and thread names are in `session_index.jsonl`.
+- Archived sessions (`~/.codex/archived_sessions`) are not scanned; pass that folder to `--root`.
 
 ## How search works
 
@@ -126,8 +154,8 @@ Two consequences worth knowing:
 - A tool's output arrives in a later record than its call, so the builder raises an event when
   it pairs them and the index rewrites that record — otherwise tool output would be missing
   from search until the app restarted.
-- Retained text is capped (~32M characters); past that, the least recently searched sessions
-  are dropped and re-read on demand. Results are capped at 300 per query, and the summary line
+- Retained text is capped (128M characters). The newest sessions are kept, and any that do not
+  fit are re-read by each search. Results are capped at 300 per query, and the summary line
   says so explicitly rather than quietly truncating.
 
 Typing filters the session list immediately; the content scan is debounced and runs off the UI
@@ -158,16 +186,21 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 |---|---|
 | `Core/Model.cs` | Record and content-block parsing from JSON |
 | `Core/SessionTail.cs` | Incremental byte-offset reader; rolling per-session summary |
+| `Core/CodexParser.cs` | Codex rollouts → the same records |
+| `Core/Agent.cs` | What differs between Claude Code and Codex: names, resume command, parser |
+| `Core/Pricing.cs` | List prices and the per-request cost estimate |
 | `Core/Timeline.cs` | Records → renderable items, and tool-call/result pairing |
 | `Core/SearchIndex.cs` | Lazy per-session text index and the cross-session search |
 | `Core/Findings.cs` | Parses a `ReportFindings` call into its own presentable model |
+| `Core/Scanner.cs` | Lists the transcripts under each root, and whose subagent each is |
 | `Core/Discovery.cs` | Windows + WSL history-root discovery |
-| `MainViewModel.cs` | Scanning, polling, filtering, commands |
+| `MainViewModel.cs` | Polling, filtering, commands |
 | `Ui/MarkdownBlock.cs` | The lightweight Markdown renderer |
 | `MainWindow.xaml` | Layout and the per-item templates |
 | `Theme.xaml` | Control styles, and the brush keys both palettes fill |
 | `Core/ThemePalette.cs` | The light and dark colour sets |
 | `Core/ThemeManager.cs` | Runtime theme swapping and OS-theme detection |
 | `Core/AppSettings.cs` | The remembered appearance choice |
+| `tests/` | Parser, pricing and digest tests |
 
-No third-party packages — everything is in-box .NET.
+The one third-party package is `ZstdSharp.Port`, because .NET 10 cannot read zstd by itself.

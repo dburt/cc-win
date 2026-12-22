@@ -11,28 +11,42 @@ using System.Windows.Threading;
 
 namespace ClaudeSessions;
 
-public sealed record FileFact(string Path, string ProjectDir, string Root, long Length, DateTime LastWriteUtc);
-
 public sealed class SessionVM : Observable
 {
     private readonly SessionTail _tail;
     private bool _visible = true;
+    private bool _expanded;
+    private string? _givenTitle;
 
     public SessionVM(FileFact fact, ProjectVM project)
     {
         Path = fact.Path;
         Project = project;
+        ParentId = fact.ParentId;
+        _givenTitle = fact.Title;
+        Root = fact.Root;
+        Agent = fact.Agent;
         RootLabel = Discovery.DescribeRoot(fact.Root);
-        SessionId = System.IO.Path.GetFileNameWithoutExtension(fact.Path);
+        SessionId = fact.SessionId;
         Length = fact.Length;
         LastWriteUtc = fact.LastWriteUtc;
-        _tail = new SessionTail(Path);
+        _tail = new SessionTail(Path, Agent);
     }
 
     public string Path { get; }
     public string SessionId { get; }
+    public string Root { get; }
+    public Agent Agent { get; }
+    public bool IsCodex => Agent == Agent.Codex;
     public string RootLabel { get; }
     public ProjectVM Project { get; }
+
+    public string? ParentId { get; }
+    public bool IsSubagent => ParentId is not null;
+    public SessionVM? Parent { get; set; }
+    /// <summary>The list this session sits in: its project's, or its parent session's.</summary>
+    public ObservableCollection<SessionVM>? Siblings { get; set; }
+    public ObservableCollection<SessionVM> Subagents { get; } = new();
     public SessionDigest Digest { get; private set; } = new();
 
     public long Length { get; private set; }
@@ -40,14 +54,14 @@ public sealed class SessionVM : Observable
 
     public bool IsVisible { get => _visible; set => Set(ref _visible, value); }
 
-    /// <summary>Leaf nodes never expand — present only so the shared TreeViewItem style can bind.</summary>
-    public bool IsExpanded { get; set; }
+    public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
 
-    public string Title => Digest.DisplayTitle;
+    public string Title => string.IsNullOrWhiteSpace(_givenTitle) ? Digest.DisplayTitle : _givenTitle;
     public string ShortId => SessionId.Length >= 8 ? SessionId[..8] : SessionId;
     public string Ago => Format.Ago(LastActivity);
     public string SizeText => Format.Bytes(Length);
     public string TurnsText => $"{Digest.UserTurns} turn{(Digest.UserTurns == 1 ? "" : "s")}";
+    public string SubagentsText => Subagents.Count switch { 0 => "", 1 => " · 1 subagent", var n => $" · {n} subagents" };
     public string ModelText => Digest.Model ?? "";
     public string TokensText => Format.Tokens(Digest.Usage.Total);
     public string BranchText => Digest.GitBranch ?? "";
@@ -67,13 +81,12 @@ public sealed class SessionVM : Observable
         {
             Length = fact.Length;
             LastWriteUtc = fact.LastWriteUtc;
+            _givenTitle = fact.Title;
         }
 
-        var entries = _tail.ReadNew();
-        if (entries.Count == 0) return false;
-
-        foreach (var e in entries) Digest.Apply(e);
-        return true;
+        var before = Digest.Records;
+        foreach (var e in _tail.ReadNew()) Digest.Apply(e);
+        return Digest.Records > before;
     }
 
     public void ResetDigest()
@@ -87,7 +100,7 @@ public sealed class SessionVM : Observable
         Raise(nameof(Title)); Raise(nameof(Ago)); Raise(nameof(SizeText));
         Raise(nameof(TurnsText)); Raise(nameof(ModelText)); Raise(nameof(TokensText));
         Raise(nameof(BranchText)); Raise(nameof(CwdText)); Raise(nameof(IsLive));
-        Raise(nameof(LastActivity)); Raise(nameof(Digest));
+        Raise(nameof(LastActivity)); Raise(nameof(Digest)); Raise(nameof(SubagentsText));
     }
 }
 
@@ -121,10 +134,14 @@ public sealed class ProjectVM : Observable
     public bool HasLive => Sessions.Any(s => s.IsLive);
     public DateTime Newest => Sessions.Count == 0 ? DateTime.MinValue : Sessions.Max(s => s.LastWriteUtc);
 
-    /// <summary>Prefer the cwd recorded inside the transcripts over the lossy folder-name encoding.</summary>
+    /// <summary>
+    /// Prefer a cwd recorded inside the transcripts over the lossy folder-name encoding — but one
+    /// that encodes to this folder, because a session's cwd moves whenever it changes directory.
+    /// </summary>
     public void AdoptRealPath()
     {
-        var cwd = Sessions.Select(s => s.Digest.Cwd).FirstOrDefault(c => !string.IsNullOrEmpty(c));
+        var cwd = Sessions.Select(s => s.Digest.StartCwd)
+                          .FirstOrDefault(c => c is not null && Discovery.EncodeProjectFolder(c) == FolderName);
         if (cwd is null) return;
         var pretty = Discovery.PrettyPath(cwd);
         if (pretty == DisplayPath) return;
@@ -162,6 +179,7 @@ public sealed class MainViewModel : Observable
     private string _sessionFilter = "";
     private string _transcriptFilter = "";
     private bool _showThinking = true, _showTools = true, _showNotices, _follow = true;
+    private bool _showClaude = true, _showCodex = true;
     private string _status = "Starting up…";
     private bool _autoSelected;
 
@@ -176,7 +194,7 @@ public sealed class MainViewModel : Observable
             p => { try { Clipboard.SetText((string)p!); } catch { } },
             p => p is string { Length: > 0 });
         ExportCommand = new RelayCommand(Export, _ => Selected is not null);
-        ResumeCommand = new RelayCommand(Resume, _ => Selected is not null);
+        ResumeCommand = new RelayCommand(Resume, _ => Selected is { IsSubagent: false });
         ExpandAllToolsCommand = new RelayCommand(() => SetToolExpansion(true));
         CollapseAllToolsCommand = new RelayCommand(() => SetToolExpansion(false));
 
@@ -283,6 +301,8 @@ public sealed class MainViewModel : Observable
     public bool ShowThinking { get => _showThinking; set { if (Set(ref _showThinking, value)) RefreshTimelineView(); } }
     public bool ShowTools { get => _showTools; set { if (Set(ref _showTools, value)) RefreshTimelineView(); } }
     public bool ShowNotices { get => _showNotices; set { if (Set(ref _showNotices, value)) RefreshTimelineView(); } }
+    public bool ShowClaude { get => _showClaude; set { if (Set(ref _showClaude, value)) OnAgentFilterChanged(); } }
+    public bool ShowCodex { get => _showCodex; set { if (Set(ref _showCodex, value)) OnAgentFilterChanged(); } }
     public bool Follow { get => _follow; set { if (Set(ref _follow, value) && value) ScrollToEndRequested?.Invoke(this, EventArgs.Empty); } }
 
     public ThemePreference Theme
@@ -325,32 +345,6 @@ public sealed class MainViewModel : Observable
 
     // ---------- discovery + polling ----------
 
-    private static List<FileFact> Scan(IEnumerable<string> extraRoots)
-    {
-        var facts = new List<FileFact>();
-        foreach (var root in Discovery.FindRoots(extraRoots))
-        {
-            IEnumerable<string> projectDirs;
-            try { projectDirs = Directory.EnumerateDirectories(root); }
-            catch { continue; }
-
-            foreach (var dir in projectDirs)
-            {
-                try
-                {
-                    foreach (var file in Directory.EnumerateFiles(dir, "*.jsonl"))
-                    {
-                        var info = new FileInfo(file);
-                        if (info.Length == 0) continue;
-                        facts.Add(new FileFact(file, dir, root, info.Length, info.LastWriteTimeUtc));
-                    }
-                }
-                catch { /* a distro may be shutting down mid-scan */ }
-            }
-        }
-        return facts;
-    }
-
     private async Task PollAsync(bool force = false)
     {
         if (_polling) return;
@@ -358,7 +352,7 @@ public sealed class MainViewModel : Observable
         try
         {
             var roots = ExtraRoots.ToList();
-            var facts = await Task.Run(() => Scan(roots));
+            var facts = await Task.Run(() => Scanner.Scan(roots));
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pending = new List<(SessionVM Session, FileFact Fact)>();
@@ -381,7 +375,6 @@ public sealed class MainViewModel : Observable
                 {
                     session = new SessionVM(fact, project);
                     _sessions[fact.Path] = session;
-                    project.Sessions.Add(session);
                     pending.Add((session, fact));
                     rosterChanged = true;
                 }
@@ -394,18 +387,18 @@ public sealed class MainViewModel : Observable
             foreach (var gone in _sessions.Keys.Where(k => !seen.Contains(k)).ToList())
             {
                 var session = _sessions[gone];
-                session.Project.Sessions.Remove(session);
+                session.Siblings?.Remove(session);
                 _sessions.Remove(gone);
                 _search.Forget(gone);
                 rosterChanged = true;
                 if (ReferenceEquals(Selected, session)) Selected = null;
             }
 
+            if (rosterChanged) PlaceSessions();
+
             if (pending.Count > 0)
-                await Task.Run(() =>
-                {
-                    foreach (var (session, fact) in pending) session.Pump(fact);
-                });
+                await Task.Run(() => Parallel.ForEach(pending, new ParallelOptions { MaxDegreeOfParallelism = 4 },
+                                                      p => p.Session.Pump(p.Fact)));
 
             foreach (var (session, _) in pending)
             {
@@ -418,10 +411,12 @@ public sealed class MainViewModel : Observable
                 project.NotifyChanged();
                 Sorting.Sort(project.Sessions, SessionOrder);
             }
+            foreach (var parent in pending.Select(p => p.Session.Parent).OfType<SessionVM>().Distinct())
+                Sorting.Sort(parent.Subagents, SessionOrder);
             if (addedProject || pending.Count > 0) Sorting.Sort(Projects, ProjectOrder);
 
             ApplySessionFilter();
-            UpdateStatus(facts.Count);
+            UpdateStatus(facts.Count(f => f.ParentId is null));
 
             // Sessions appearing or disappearing changes what a live query should match. Growth
             // alone deliberately does not re-run it, so results stay still while you click them.
@@ -431,10 +426,10 @@ public sealed class MainViewModel : Observable
             if (!_autoSelected && Projects.Count > 0)
             {
                 _autoSelected = true;
+                var newest = _sessions.Values.OrderBy(s => s.IsSubagent).ThenByDescending(s => s.LastWriteUtc);
                 Selected = StartupSessionQuery is { Length: > 0 } q
-                    ? _sessions.Values.FirstOrDefault(s => s.Haystack.Contains(q.ToLowerInvariant()))
-                      ?? _sessions.Values.OrderByDescending(s => s.LastWriteUtc).First()
-                    : _sessions.Values.OrderByDescending(s => s.LastWriteUtc).FirstOrDefault();
+                    ? newest.FirstOrDefault(s => s.Haystack.Contains(q.ToLowerInvariant())) ?? newest.First()
+                    : newest.FirstOrDefault();
             }
 
             await AppendLiveTranscriptAsync();
@@ -449,6 +444,25 @@ public sealed class MainViewModel : Observable
         }
     }
 
+    /// <summary>
+    /// Puts each session in its project's list, or a subagent under the session that started it.
+    /// One whose parent is gone is listed on its own rather than lost.
+    /// </summary>
+    private void PlaceSessions()
+    {
+        var byId = _sessions.Values.ToLookup(s => (s.Root, s.SessionId));
+        foreach (var session in _sessions.Values)
+        {
+            session.Parent = session.ParentId is { } id
+                ? byId[(session.Root, id)].FirstOrDefault(p => p != session) : null;
+            var home = session.Parent?.Subagents ?? session.Project.Sessions;
+            if (ReferenceEquals(session.Siblings, home)) continue;
+            session.Siblings?.Remove(session);
+            home.Add(session);
+            session.Siblings = home;
+        }
+    }
+
     private static readonly Comparison<SessionVM> SessionOrder =
         (a, b) => b.LastWriteUtc.CompareTo(a.LastWriteUtc);
 
@@ -460,7 +474,7 @@ public sealed class MainViewModel : Observable
         var live = _sessions.Values.Count(s => s.IsLive);
         var roots = Projects.Select(p => p.RootLabel).Distinct().Count();
         Status = fileCount == 0
-            ? "No Claude Code transcripts found. Checked ~/.claude/projects on Windows and in every WSL distro."
+            ? "No transcripts found. Checked ~/.claude/projects and ~/.codex/sessions on Windows and in every WSL distro."
             : $"{fileCount} sessions across {Projects.Count} projects, {roots} location{(roots == 1 ? "" : "s")}"
               + (live > 0 ? $" · {live} active now" : "");
     }
@@ -501,7 +515,7 @@ public sealed class MainViewModel : Observable
         var token = cancel.Token;
 
         // Newest first, so the most relevant sessions fill the result cap.
-        var targets = _sessions.Values.OrderByDescending(s => s.LastWriteUtc).ToList();
+        var targets = _sessions.Values.Where(s => IsShown(s.Agent)).OrderByDescending(s => s.LastWriteUtc).ToList();
 
         SearchOutcome outcome;
         try
@@ -555,18 +569,18 @@ public sealed class MainViewModel : Observable
 
     private async Task LoadTranscriptAsync()
     {
-        _builder = new TimelineBuilder();
+        var session = Selected;
+        _builder = new TimelineBuilder(session?.Agent ?? Agent.Claude);
         _transcriptTail = null;
 
-        var session = Selected;
         if (session is null)
         {
             SwapTimeline(new ObservableCollection<TimelineItem>());
             return;
         }
 
-        var tail = new SessionTail(session.Path);
-        var entries = await Task.Run(() => tail.ReadNew());
+        var tail = new SessionTail(session.Path, session.Agent);
+        var entries = await Task.Run(() => tail.ReadNew().ToList());
 
         // A different session may have been picked while we were reading.
         if (!ReferenceEquals(session, Selected)) return;
@@ -586,7 +600,7 @@ public sealed class MainViewModel : Observable
         if (_transcriptTail is null || Selected is null) return;
 
         var tail = _transcriptTail;
-        var entries = await Task.Run(() => tail.ReadNew());
+        var entries = await Task.Run(() => tail.ReadNew().ToList());
         if (entries.Count == 0 || !ReferenceEquals(tail, _transcriptTail)) return;
 
         var added = 0;
@@ -650,6 +664,14 @@ public sealed class MainViewModel : Observable
         }
     }
 
+    private bool IsShown(Agent agent) => agent == Agent.Codex ? ShowCodex : ShowClaude;
+
+    private void OnAgentFilterChanged()
+    {
+        ApplySessionFilter();
+        QueueContentSearch();
+    }
+
     private void ApplySessionFilter()
     {
         var needle = SessionFilter.Trim().ToLowerInvariant();
@@ -657,20 +679,27 @@ public sealed class MainViewModel : Observable
         foreach (var project in Projects)
         {
             var any = false;
-            foreach (var session in project.Sessions)
-            {
-                // Metadata match or a message inside it matched — otherwise searching for a
-                // phrase you only ever said mid-conversation empties the whole session list.
-                var hit = needle.Length == 0
-                          || session.Haystack.Contains(needle, StringComparison.Ordinal)
-                          || _contentMatches.Contains(session.Path);
-                session.IsVisible = hit;
-                any |= hit;
-            }
+            foreach (var session in project.Sessions) any |= ApplyFilter(session, needle);
             project.IsVisible = any;
             if (needle.Length > 0 && any) project.IsExpanded = true;
             project.NotifyChanged();
         }
+    }
+
+    private bool ApplyFilter(SessionVM session, string needle)
+    {
+        if (!IsShown(session.Agent)) return session.IsVisible = false;
+
+        var inSubagent = false;
+        foreach (var sub in session.Subagents) inSubagent |= ApplyFilter(sub, needle);
+        if (needle.Length > 0 && inSubagent) session.IsExpanded = true;
+
+        // Metadata match or a message inside it matched — otherwise searching for a
+        // phrase you only ever said mid-conversation empties the whole session list.
+        return session.IsVisible = inSubagent
+                                   || needle.Length == 0
+                                   || session.Haystack.Contains(needle, StringComparison.Ordinal)
+                                   || _contentMatches.Contains(session.Path);
     }
 
     // ---------- commands ----------
@@ -689,23 +718,24 @@ public sealed class MainViewModel : Observable
     }
 
     /// <summary>
-    /// Opens a terminal running `claude --resume &lt;id&gt;` in the session's own working directory,
+    /// Opens a terminal running `claude --resume &lt;id&gt;` or `codex resume &lt;id&gt;` in the session's own working directory,
     /// inside the WSL distro the transcript came from when it came from one. The shell is a login
-    /// shell because `claude` usually lives in a PATH entry only a profile sets up, and it drops
-    /// to an interactive shell afterwards so the window survives claude exiting.
+    /// shell because both usually live in a PATH entry only a profile sets up, and it drops
+    /// to an interactive shell afterwards so the window survives the agent exiting.
     /// </summary>
     private void Resume(object? _)
     {
         if (Selected is not { } s) return;
 
-        // The id is a filename off disk and is about to be interpolated into a shell command.
+        // The id was read off disk and is about to be interpolated into a shell command.
         if (!Regex.IsMatch(s.SessionId, @"^[A-Za-z0-9._-]+$"))
         {
-            Status = "That session's filename isn't safe to pass to a shell.";
+            Status = "That session's id isn't safe to pass to a shell.";
             return;
         }
 
-        var cwd = s.Digest.Cwd;
+        // Where it started, not where it last changed directory to: resume looks sessions up by project.
+        var cwd = s.Digest.StartCwd;
         var psi = new ProcessStartInfo { UseShellExecute = true };
 
         if (Discovery.DistroOf(s.Path) is { } distro)
@@ -721,7 +751,7 @@ public sealed class MainViewModel : Observable
             psi.ArgumentList.Add("--");
             psi.ArgumentList.Add("bash");
             psi.ArgumentList.Add("-lic");
-            psi.ArgumentList.Add($"claude --resume {s.SessionId}; exec bash -i");
+            psi.ArgumentList.Add($"{s.Agent.ResumeCommand()} {s.SessionId}; exec bash -i");
         }
         else
         {
@@ -729,7 +759,7 @@ public sealed class MainViewModel : Observable
             if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd)) psi.WorkingDirectory = cwd;
             psi.ArgumentList.Add("-NoExit");
             psi.ArgumentList.Add("-Command");
-            psi.ArgumentList.Add($"claude --resume {s.SessionId}");
+            psi.ArgumentList.Add($"{s.Agent.ResumeCommand()} {s.SessionId}");
         }
 
         try
@@ -769,7 +799,7 @@ public sealed class MainViewModel : Observable
                     sb.AppendLine("## User").AppendLine().AppendLine(u.Text).AppendLine();
                     break;
                 case AssistantItem a:
-                    sb.AppendLine("## Claude").AppendLine().AppendLine(a.Text).AppendLine();
+                    sb.AppendLine($"## {a.Speaker}").AppendLine().AppendLine(a.Text).AppendLine();
                     break;
                 case ThinkingItem t when ShowThinking:
                     sb.AppendLine("<details><summary>Thinking</summary>").AppendLine()
@@ -812,6 +842,7 @@ public sealed class SessionDetail
         SessionId = s.SessionId;
         Path = s.Path;
         Location = s.RootLabel;
+        VersionLabel = $"{s.Agent.Product()} version";
         Cwd = s.CwdText;
         Branch = string.IsNullOrEmpty(d.GitBranch) ? "—" : d.GitBranch!;
         Model = string.IsNullOrEmpty(d.Model) ? "—" : d.Model!;
@@ -827,13 +858,21 @@ public sealed class SessionDetail
         Errors = d.Errors == 0 ? "none" : d.Errors.ToString();
         Tools = d.Tools.Count == 0 ? "—" : string.Join(", ", d.Tools.OrderBy(t => t));
 
+        var costs = Descendants(s).Select(x => x.Digest.CostUsd).ToList();
+        Subagents = costs.Count == 0 ? ""
+            : costs.Contains(null) ? $"{costs.Count}"
+            : $"{costs.Count} · {Format.AudCost(costs.Sum() ?? 0)} on top of the estimate below";
+
         InputTokens = Format.Tokens(d.Usage.Input);
         OutputTokens = Format.Tokens(d.Usage.Output);
         CacheWrite = Format.Tokens(d.Usage.CacheCreate);
         CacheRead = Format.Tokens(d.Usage.CacheRead);
         TotalTokens = Format.Tokens(d.Usage.Total);
-        Cost = d.Usage.EstimateCostUsd(d.Model) is { } cost ? Format.AudCost(cost) : "—";
+        Cost = d.CostUsd is { } cost ? Format.AudCost(cost) : "—";
     }
+
+    private static IEnumerable<SessionVM> Descendants(SessionVM s)
+        => s.Subagents.SelectMany(x => Descendants(x).Prepend(x));
 
     public string Title { get; }
     public string SessionId { get; }
@@ -844,6 +883,7 @@ public sealed class SessionDetail
     public string Model { get; }
     public string Effort { get; }
     public string Version { get; }
+    public string VersionLabel { get; }
     public string Started { get; }
     public string Ended { get; }
     public string Elapsed { get; }
@@ -859,6 +899,7 @@ public sealed class SessionDetail
     public string CacheRead { get; }
     public string TotalTokens { get; }
     public string Cost { get; }
+    public string Subagents { get; }
 }
 
 /// <summary>In-place sort that reorders by Move, so bound selection survives a re-sort.</summary>

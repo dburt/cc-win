@@ -14,6 +14,7 @@
     <SolidColorBrush x:Key="FaintBrush" Color="#FF80808F"/>
     <SolidColorBrush x:Key="UserBrush" Color="#FF7FA6FF"/>
     <SolidColorBrush x:Key="ClaudeBrush" Color="#FFD97757"/>
+    <SolidColorBrush x:Key="CodexBrush" Color="#FFB4BAC8"/>
     <SolidColorBrush x:Key="ThinkBrush" Color="#FF9A8CC7"/>
     <SolidColorBrush x:Key="ToolBrush" Color="#FF5FB0A6"/>
     <SolidColorBrush x:Key="ErrorBrush" Color="#FFE8695F"/>

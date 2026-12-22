@@ -11,21 +11,14 @@ public sealed class IndexRecord
         Ordinal = ordinal;
         Kind = kind;
         Time = time;
-        SetText(text);
+        Text = text;
     }
 
     /// <summary>Index into the session's full timeline — the same ordinal the transcript uses.</summary>
     public int Ordinal { get; }
     public ItemKind Kind { get; }
     public DateTimeOffset? Time { get; }
-    public string Text { get; private set; } = "";
-    public string Lower { get; private set; } = "";
-
-    public void SetText(string text)
-    {
-        Text = text ?? "";
-        Lower = Text.ToLowerInvariant();
-    }
+    public string Text { get; set; }
 }
 
 /// <summary>
@@ -36,19 +29,19 @@ public sealed class IndexRecord
 public sealed class SessionIndex
 {
     private readonly SessionTail _tail;
-    private readonly TimelineBuilder _builder = new();
+    private readonly TimelineBuilder _builder;
     private readonly List<IndexRecord> _records = new();
     private readonly Dictionary<ToolItem, int> _pendingTools = new();
 
-    public SessionIndex(string path)
+    public SessionIndex(string path, Agent agent)
     {
-        _tail = new SessionTail(path);
+        _tail = new SessionTail(path, agent);
+        _builder = new TimelineBuilder(agent);
         _builder.ToolCompleted += OnToolCompleted;
     }
 
     public IReadOnlyList<IndexRecord> Records => _records;
     public long Chars { get; private set; }
-    public DateTime LastUsedUtc { get; set; } = DateTime.UtcNow;
 
     /// <summary>Reads whatever has been appended since the last call. Cheap when nothing changed.</summary>
     public void Pump()
@@ -62,7 +55,7 @@ public sealed class SessionIndex
 
                 // Hold the tool briefly so its result can be folded in; dropping the reference
                 // afterwards matters, because a completed tool may carry base64 screenshots.
-                if (item is ToolItem tool) _pendingTools[tool] = record.Ordinal;
+                if (item is ToolItem { IsPending: true } tool) _pendingTools[tool] = record.Ordinal;
             }
     }
 
@@ -73,7 +66,7 @@ public sealed class SessionIndex
 
         var record = _records[ordinal];
         Chars -= record.Text.Length;
-        record.SetText($"{tool.Name} {tool.Preview}\n{tool.InputJson}\n{tool.Result}");
+        record.Text = TextOf(tool);
         Chars += record.Text.Length;
     }
 
@@ -83,7 +76,7 @@ public sealed class SessionIndex
         AssistantItem a => a.Text,
         ThinkingItem t => t.Text,
         NoticeItem n => $"{n.Label} {n.Text}",
-        ToolItem tool => $"{tool.Name} {tool.Preview}\n{tool.InputJson}",
+        ToolItem tool => $"{tool.Name} {tool.Preview}\n{tool.InputJson}\n{tool.Result}",
         _ => "",
     };
 }
@@ -107,7 +100,7 @@ public sealed class SearchHit
     public string KindLabel => Kind switch
     {
         ItemKind.User => "you",
-        ItemKind.Assistant => "claude",
+        ItemKind.Assistant => Session.Agent.Speaker().ToLowerInvariant(),
         ItemKind.Thinking => "thinking",
         ItemKind.Tool => "tool",
         _ => "system",
@@ -135,8 +128,8 @@ public sealed class SearchEngine
 {
     private readonly Dictionary<string, SessionIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Rough ceiling on retained transcript text before the coldest sessions are dropped.</summary>
-    private const long CharBudget = 32_000_000;
+    /// <summary>Rough ceiling on transcript text retained between searches.</summary>
+    private const long CharBudget = 128_000_000;
 
     public const int MinQueryLength = 2;
 
@@ -148,7 +141,6 @@ public sealed class SearchEngine
         var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (needle.Length < MinQueryLength) return new SearchOutcome(hits, 0, matched, false);
-        var lower = needle.ToLowerInvariant();
 
         foreach (var session in sessions)
         {
@@ -158,42 +150,31 @@ public sealed class SearchEngine
             try
             {
                 if (!_indexes.TryGetValue(session.Path, out index!))
-                    _indexes[session.Path] = index = new SessionIndex(session.Path);
-                index.LastUsedUtc = DateTime.UtcNow;
+                    _indexes[session.Path] = index = new SessionIndex(session.Path, session.Agent);
                 index.Pump();
             }
             catch (IOException) { continue; }
 
             foreach (var record in index.Records)
             {
-                var at = record.Lower.IndexOf(lower, StringComparison.Ordinal);
+                var at = record.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
                 if (at < 0) continue;
 
                 total++;
                 matched.Add(session.Path);
                 if (hits.Count < max) hits.Add(Build(session, record, at, needle.Length));
             }
+
+            // Every search visits every session in the same order, so evicting the least recently used
+            // would always drop the ones wanted next. Keep the first that fit; re-read the rest.
+            if (_indexes.Values.Sum(i => i.Chars) > CharBudget) Forget(session.Path);
         }
 
-        Evict();
         return new SearchOutcome(hits, total, matched, total > hits.Count);
     }
 
-    /// <summary>Forget a session's index when its file disappears.</summary>
+    /// <summary>Drops a session's index; a later search rebuilds it if the file is still there.</summary>
     public void Forget(string path) => _indexes.Remove(path);
-
-    private void Evict()
-    {
-        var total = _indexes.Values.Sum(i => i.Chars);
-        if (total <= CharBudget) return;
-
-        foreach (var entry in _indexes.OrderBy(e => e.Value.LastUsedUtc).ToList())
-        {
-            if (total <= CharBudget) break;
-            total -= entry.Value.Chars;
-            _indexes.Remove(entry.Key);
-        }
-    }
 
     private static SearchHit Build(SessionVM session, IndexRecord record, int at, int length)
     {

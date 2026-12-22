@@ -7,6 +7,7 @@ public sealed record Finding(
     string File,
     int? Line,
     string Category,
+    string Severity,
     string Verdict,
     string Outcome,
     string Headline,
@@ -82,6 +83,7 @@ public sealed class FindingsReport
                     File: Str(f, "file"),
                     Line: f.TryGetProperty("line", out var l) && l.TryGetInt32(out var n) ? n : null,
                     Category: Str(f, "category"),
+                    Severity: Str(f, "severity").Replace('_', ' '),
                     Verdict: Str(f, "verdict"),
                     Outcome: Str(f, "outcome"),
                     // Prefer the compact headline — and then don't repeat the long form beneath it.

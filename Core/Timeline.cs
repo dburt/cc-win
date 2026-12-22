@@ -50,6 +50,9 @@ public sealed class AssistantItem : TimelineItem
     public override ItemKind Kind => ItemKind.Assistant;
     public string Text { get; init; } = "";
     public string? Model { get; init; }
+    public Agent Agent { get; init; }
+    public string Speaker => Agent.Speaker();
+    public bool IsCodex => Agent == Agent.Codex;
     public override string CopyText => Text;
     public AssistantItem Seal() { Search = Text.ToLowerInvariant(); return this; }
 }
@@ -126,7 +129,7 @@ public sealed class NoticeItem : TimelineItem
 /// Turns the flat record stream into renderable items, pairing each tool_use with the
 /// tool_result that arrives in a later record. Stateful so it can be fed incrementally.
 /// </summary>
-public sealed class TimelineBuilder
+public sealed class TimelineBuilder(Agent agent = Agent.Claude)
 {
     private readonly Dictionary<string, ToolItem> _openTools = new(StringComparer.Ordinal);
 
@@ -136,12 +139,6 @@ public sealed class TimelineBuilder
     /// incomplete until the result lands.
     /// </summary>
     public event Action<ToolItem>? ToolCompleted;
-
-    private static readonly HashSet<string> Skipped = new(StringComparer.Ordinal)
-    {
-        "mode", "permission-mode", "file-history-snapshot", "file-history-delta",
-        "attachment", "queue-operation", "last-prompt", "ai-title", "summary",
-    };
 
     private DateTime? _lastDay;
 
@@ -173,8 +170,6 @@ public sealed class TimelineBuilder
 
     private IEnumerable<TimelineItem> Render(Entry e)
     {
-        if (Skipped.Contains(e.Type)) yield break;
-
         switch (e.Type)
         {
             case "user":
@@ -192,7 +187,7 @@ public sealed class TimelineBuilder
                     {
                         Time = e.Timestamp,
                         IsSidechain = e.IsSidechain,
-                        Text = text!,
+                        Text = Cap(text, 8_000),
                         Label = e.Subtype ?? "system",
                     }.Seal();
                 break;
@@ -203,15 +198,7 @@ public sealed class TimelineBuilder
     {
         // Attach any tool results to the call they belong to before deciding what to show.
         var results = e.Blocks.Where(b => b.Kind == "tool_result").ToList();
-        foreach (var r in results)
-        {
-            if (r.ToolUseId is { } id && _openTools.TryGetValue(id, out var tool))
-            {
-                tool.Complete(r);
-                _openTools.Remove(id);
-                ToolCompleted?.Invoke(tool);
-            }
-        }
+        foreach (var r in results) CompleteTool(r);
 
         if (TranscriptRules.IsNoise(e))
         {
@@ -223,7 +210,7 @@ public sealed class TimelineBuilder
                     Time = e.Timestamp,
                     IsSidechain = e.IsSidechain,
                     Text = Cap(injected, 8_000),
-                    Label = "context",
+                    Label = e.IsCompactSummary ? "compact summary" : e.Origin ?? "context",
                 }.Seal();
             yield break;
         }
@@ -246,6 +233,13 @@ public sealed class TimelineBuilder
             Text = Cap(body, 100_000),
             Images = images,
         }.Seal();
+    }
+
+    private void CompleteTool(ContentBlock result)
+    {
+        if (result.ToolUseId is not { } id || !_openTools.Remove(id, out var tool)) return;
+        tool.Complete(result);
+        ToolCompleted?.Invoke(tool);
     }
 
     private IEnumerable<TimelineItem> FromAssistant(Entry e)
@@ -276,6 +270,7 @@ public sealed class TimelineBuilder
                         IsSidechain = e.IsSidechain,
                         Text = Cap(b.Text, 100_000),
                         Model = e.Model,
+                        Agent = agent,
                     }.Seal();
                     break;
 
@@ -305,6 +300,11 @@ public sealed class TimelineBuilder
                     }.Seal();
                     if (b.ToolUseId is { } id) _openTools[id] = tool;
                     yield return tool;
+                    break;
+
+                // Codex records a finished tool as one entry holding both the call and its result.
+                case "tool_result":
+                    CompleteTool(b);
                     break;
             }
         }
