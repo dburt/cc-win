@@ -573,6 +573,9 @@
                     <Button Content="{Binding ThemeLabel}" Style="{StaticResource GhostButton}"
                             MinWidth="52" Margin="0,0,10,0" Command="{Binding CycleThemeCommand}"
                             ToolTip="Appearance — click to cycle Auto / Light / Dark"/>
+                    <Button Content="Usage" Style="{StaticResource GhostButton}" Margin="0,0,4,0"
+                            Command="{Binding UsageCommand}"
+                            ToolTip="Estimated cost by day, model and project"/>
                     <Button Content="Expand all" Style="{StaticResource GhostButton}"
                             Command="{Binding ExpandAllToolsCommand}"/>
                     <Button Content="Collapse all" Style="{StaticResource GhostButton}" Margin="4,0,0,0"

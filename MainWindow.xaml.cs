@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         DataContext = _vm;
         _vm.ScrollToEndRequested += (_, _) => ScrollToEnd();
         _vm.ScrollToItemRequested += (_, ordinal) => ScrollToOrdinal(ordinal);
+        _vm.UsageRequested += (_, _) => new UsageWindow(_vm.BuildUsage) { Owner = this }.Show();
         Loaded += (_, _) => _vm.Start();
 
         if (_openHit is { } index)

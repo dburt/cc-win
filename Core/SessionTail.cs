@@ -82,6 +82,7 @@ public sealed class SessionTail
 /// <summary>Rolling summary of a session, updated one entry at a time as the file grows.</summary>
 public sealed class SessionDigest
 {
+    private readonly Dictionary<(DateOnly Day, string Model), Spend> _spends = new();
     private readonly HashSet<string> _countedMessages = new(StringComparer.Ordinal);
 
     public string? CustomTitle, AiTitle, StartCwd, Cwd, GitBranch, Version, Model, LastPrompt, FirstPrompt, Effort;
@@ -160,7 +161,9 @@ public sealed class SessionDigest
                     if (e.Usage is { Total: > 0 } u)
                     {
                         Usage.Add(u);
-                        CostUsd += ModelPricing.CostUsd(e.Model, u);
+                        var cost = ModelPricing.CostUsd(e.Model, u);
+                        CostUsd += cost;
+                        AddSpend(e, u.Total, cost);
                     }
                 }
 
@@ -172,6 +175,23 @@ public sealed class SessionDigest
                     }
                 return;
         }
+    }
+
+    private void AddSpend(Entry e, long tokens, double? cost)
+    {
+        var day = DateOnly.FromDateTime((e.Timestamp ?? LastSeen ?? default).LocalDateTime);
+        var model = e.Model ?? "unknown";
+        lock (_spends)
+        {
+            var sofar = _spends.GetValueOrDefault((day, model)) ?? new Spend(day, model, 0, 0);
+            _spends[(day, model)] = sofar with { Tokens = sofar.Tokens + tokens, CostUsd = sofar.CostUsd + cost };
+        }
+    }
+
+    /// <summary>A copy, because records are applied on another thread.</summary>
+    public List<Spend> Spends()
+    {
+        lock (_spends) return _spends.Values.ToList();
     }
 
     private static string Trim(string s, int max)

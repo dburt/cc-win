@@ -226,6 +226,7 @@ public sealed class MainViewModel : Observable
         ExpandAllToolsCommand = new RelayCommand(() => SetToolExpansion(true));
         CollapseAllToolsCommand = new RelayCommand(() => SetToolExpansion(false));
 
+        UsageCommand = new RelayCommand(_ => UsageRequested?.Invoke(this, EventArgs.Empty), _ => _autoSelected);
         OpenSessionCommand = new RelayCommand(p => { if (p is SessionVM session) Selected = session; });
         JumpCommand = new RelayCommand(p => { if (p is SearchHit hit) _ = JumpAsync(hit); });
         ClearSearchCommand = new RelayCommand(() => SessionFilter = "");
@@ -260,11 +261,14 @@ public sealed class MainViewModel : Observable
     public ICommand CollapseAllToolsCommand { get; }
     public ICommand JumpCommand { get; }
     public ICommand OpenSessionCommand { get; }
+    /// <summary>Available once every session has been read, so that the totals are complete.</summary>
+    public ICommand UsageCommand { get; }
     public ICommand ClearSearchCommand { get; }
     public ICommand CycleThemeCommand { get; }
 
     public event EventHandler? ScrollToEndRequested;
     public event EventHandler<int>? ScrollToItemRequested;
+    public event EventHandler? UsageRequested;
 
     /// <summary>Optional "--session &lt;text&gt;" filter used to pick the session opened at startup.</summary>
     public string? StartupSessionQuery { get; set; }
@@ -777,6 +781,15 @@ public sealed class MainViewModel : Observable
     }
 
     // ---------- commands ----------
+
+    /// <summary>Totals over the last so many days counting today, or over all time.</summary>
+    public UsageReport BuildUsage(int? days)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        return new UsageReport(
+            _sessions.Values.Select(s => new SessionSpend(s.Project.DisplayPath, s.Agent, s.IsSubagent, s.Digest.Spends())),
+            days is { } n ? today.AddDays(1 - n) : null, today);
+    }
 
     private void Reveal(object? _)
     {

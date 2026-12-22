@@ -75,6 +75,15 @@ public sealed class NonEmptyToVisibilityConverter : IValueConverter
     public object ConvertBack(object? v, Type t, object? p, CultureInfo c) => Binding.DoNothing;
 }
 
+/// <summary>A fraction of a length, for drawing a bar. Anything above zero stays visible.</summary>
+public sealed class FractionConverter : IMultiValueConverter
+{
+    public object Convert(object[] v, Type t, object? p, CultureInfo c)
+        => v is [double fraction, double length] && fraction > 0 ? Math.Max(2, fraction * length) : 0.0;
+
+    public object[] ConvertBack(object? v, Type[] t, object? p, CultureInfo c) => throw new NotSupportedException();
+}
+
 public static class Format
 {
     public static string Bytes(long b) => b switch
@@ -88,13 +97,14 @@ public static class Format
     {
         < 1000 => n.ToString("N0"),
         < 1_000_000 => $"{n / 1000.0:0.#}k",
-        _ => $"{n / 1_000_000.0:0.##}M",
+        < 1_000_000_000 => $"{n / 1_000_000.0:0.##}M",
+        _ => $"{n / 1_000_000_000.0:0.##}B",
     };
 
     public static string AudCost(double usd)
     {
         var aud = usd * ModelPricing.UsdToAud;
-        return aud < 0.01 ? $"A${aud:0.00##}" : $"A${aud:0.00}";
+        return aud < 0.01 ? $"A${aud:0.00##}" : $"A${aud:N2}";
     }
 
     public static string Ago(DateTimeOffset? when)

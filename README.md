@@ -33,6 +33,8 @@ Codex writes under `~/.codex/sessions`, and tails them as they grow, so a sessio
   counts, cumulative input / output / cache-read / cache-write token usage, and an estimated
   cost at list prices. The estimate is not a bill: it ignores subscriptions and any requests the
   tool did not log, and shows "—" when a model has no known price (`Core/Pricing.cs`).
+- **Usage totals** — the **Usage** button adds up tokens and estimated cost over 7 days, 30 days
+  or all time, by day, tool, model and project, subagents included.
 - **Full-text search across every session** — `Ctrl+K` searches message bodies, thinking,
   tool calls and tool output in every transcript it can see, not just the open one. Results
   show the matching text in context with the session and timestamp; clicking one opens that
@@ -196,6 +198,7 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 | `Core/CodexParser.cs` | Codex rollouts → the same records |
 | `Core/Agent.cs` | What differs between Claude Code and Codex: names, resume command, parser |
 | `Core/Pricing.cs` | List prices and the per-request cost estimate |
+| `Core/UsageReport.cs` | Totals across sessions by day, tool, model and project |
 | `Core/Timeline.cs` | Records → renderable items, and tool-call/result pairing |
 | `Core/SearchIndex.cs` | Lazy per-session text index and the cross-session search |
 | `Core/Findings.cs` | Parses a `ReportFindings` call into its own presentable model |
@@ -205,6 +208,7 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 | `Ui/MarkdownBlock.cs` | The lightweight Markdown renderer |
 | `Ui/DiffView.cs` | Diff text with added and removed lines tinted |
 | `MainWindow.xaml` | Layout and the per-item templates |
+| `UsageWindow.xaml` | The usage totals window |
 | `Theme.xaml` | Control styles, and the brush keys both palettes fill |
 | `Core/ThemePalette.cs` | The light and dark colour sets |
 | `Core/ThemeManager.cs` | Runtime theme swapping and OS-theme detection |
