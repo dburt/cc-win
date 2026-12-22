@@ -11,6 +11,9 @@ public sealed class ContentBlock
     public string? Text;
     public string? ToolName;
     public string? ToolUseId;
+    public ToolInput Input;
+
+    /// <summary>Kept only for a tool that is parsed into a rendering of its own.</summary>
     public string? InputJson;
     public string? InputPreview;
     public bool IsError;
@@ -214,7 +217,8 @@ public static class EntryParser
                 };
                 if (p.TryGetProperty("input", out var input))
                 {
-                    blk.InputJson = Pretty(input);
+                    blk.Input = ToolInput.Read(blk.ToolName, input);
+                    if (blk.ToolName == FindingsReport.ToolName) blk.InputJson = Pretty(input);
                     blk.InputPreview = PreviewOf(input);
                 }
                 return blk;

@@ -83,7 +83,7 @@ public class CodexTests
         var tool = Assert.IsType<ToolItem>(Assert.Single(Render(Meta,
             Line("response_item", """{"type":"function_call","call_id":"f1","name":"spawn_agent","arguments":"{\"task_name\":\"review\",\"message\":\"gAAAAABrSecret\"}"}"""),
             Line("response_item", """{"type":"function_call_output","call_id":"f1","output":"ok"}"""))));
-        Assert.DoesNotContain("gAAAA", tool.InputJson + tool.Preview);
+        Assert.DoesNotContain("gAAAA", tool.Input + tool.Preview);
         Assert.Equal("ok", tool.Result);
     }
 

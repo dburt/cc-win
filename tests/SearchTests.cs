@@ -62,10 +62,10 @@ public sealed class SearchTests : IDisposable
     {
         var fact = Write("a");
         var pastThePreview = new string('x', 300);
-        File.WriteAllText(fact.Path, $$$"""{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"tool_use","id":"t","name":"Write","input":{"content":"{{{pastThePreview}}} it's <b>café</b>"} }]} }""" + "\n");
+        File.WriteAllText(fact.Path, $$$"""{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"{{{pastThePreview}}} say \"it's <b>café</b>\"\nnext"} }]} }""" + "\n");
         var session = Session(fact with { Length = new FileInfo(fact.Path).Length });
 
-        Assert.Equal(1, Search("it's <b>café", session).TotalMatches);
+        Assert.Equal(1, Search("say \"it's <b>café</b>\"\nnext", session).TotalMatches);
     }
 
     [Fact]

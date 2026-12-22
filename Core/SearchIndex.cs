@@ -77,7 +77,7 @@ public sealed class SessionIndex
         AssistantItem a => a.Text,
         ThinkingItem t => t.Text,
         NoticeItem n => $"{n.Label} {n.Text}",
-        ToolItem tool => $"{tool.Name} {tool.Preview}\n{tool.InputJson}\n{tool.Result}",
+        ToolItem tool => $"{tool.Name} {tool.Preview}\n{tool.Input}\n{tool.Result}",
         _ => "",
     };
 }

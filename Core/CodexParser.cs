@@ -125,8 +125,8 @@ public sealed class CodexParser : ITranscriptParser
             case "FileChange":
                 var files = Obj(i, "changes")?.EnumerateObject().ToList() ?? [];
                 return Tool(i, "Edit", Single(string.Join(", ", files.Select(f => f.Name))),
-                            string.Join("\n\n", files.Select(f => $"{Str(f.Value, "type")} {f.Name}\n{Str(f.Value, "unified_diff") ?? Str(f.Value, "content")}")),
-                            Str(i, "stdout") + Str(i, "stderr"));
+                            string.Join("\n\n", files.Select(f => $"{Str(f.Value, "type")} {f.Name}\n{ChangeOf(f.Value)}")),
+                            Str(i, "stdout") + Str(i, "stderr"), isDiff: true);
 
             case "McpToolCall":
                 var result = Obj(i, "result");
@@ -135,7 +135,7 @@ public sealed class CodexParser : ITranscriptParser
                     ? EntryParser.FlattenResult(content, images)
                     : Str(i, "error") ?? (Obj(i, "error") is { } e ? Pretty(e) : "");
                 i.TryGetProperty("arguments", out var args);
-                return Tool(i, Str(i, "tool") ?? "mcp", EntryParser.PreviewOf(args), Pretty(args), output, images,
+                return Tool(i, Str(i, "tool") ?? "mcp", EntryParser.PreviewOf(args), ToolInput.Read("", args).Text, output, images,
                             failed: result is { } res && Bool(res, "isError"));
 
             case "Extension" when Str(i, "kind") == "web.search":
@@ -174,7 +174,7 @@ public sealed class CodexParser : ITranscriptParser
             // "wait" only polls a command that is reported in full as its own item.
             case "function_call" when Str(p, "name") is { } name && name != "wait":
                 var args = Arguments(Str(p, "arguments"));
-                return new Entry { Type = "assistant", Blocks = { Call(Str(p, "call_id"), name, args.Preview, args.Json) } };
+                return new Entry { Type = "assistant", Blocks = { Call(Str(p, "call_id"), name, args.Preview, args.Text) } };
 
             case "function_call_output" when Str(p, "call_id") is { } id:
                 var images = new List<string>();
@@ -202,6 +202,10 @@ public sealed class CodexParser : ITranscriptParser
         };
     }
 
+    /// <summary>A changed file comes with its diff; an added or deleted one with its whole content.</summary>
+    private static string? ChangeOf(JsonElement change)
+        => Str(change, "unified_diff") ?? ToolInput.Mark(Str(change, "type") == "delete" ? '-' : '+', Str(change, "content") ?? "");
+
     private static string Output(JsonElement p, List<string> images)
         => p.TryGetProperty("output", out var o) ? EntryParser.FlattenResult(o, images) : "";
 
@@ -210,7 +214,7 @@ public sealed class CodexParser : ITranscriptParser
                                 || text.StartsWith("# AGENTS.md instructions"));
 
     /// <summary>Messages between agents are encrypted on disk; say so instead of showing the ciphertext.</summary>
-    private static (string Preview, string Json) Arguments(string? raw)
+    private static (string Preview, string Text) Arguments(string? raw)
     {
         if (string.IsNullOrEmpty(raw)) return ("", "");
         try
@@ -219,23 +223,23 @@ public sealed class CodexParser : ITranscriptParser
             foreach (var key in o.Select(kv => kv.Key).ToList())
                 if (o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.StartsWith("gAAAA")) o[key] = "[encrypted]";
             using var doc = JsonDocument.Parse(o.ToJsonString());
-            return (EntryParser.PreviewOf(doc.RootElement), Pretty(doc.RootElement));
+            return (EntryParser.PreviewOf(doc.RootElement), ToolInput.Read("", doc.RootElement).Text);
         }
         catch (JsonException) { return (Single(raw), raw); }
     }
 
     private Entry Tool(JsonElement item, string name, string preview, string input, string output,
-                       List<string>? images = null, bool failed = false)
+                       List<string>? images = null, bool failed = false, bool isDiff = false)
     {
         _itemsSeen++;
         var id = Str(item, "id") ?? $"item-{_itemsSeen}";
         failed |= Str(item, "status") is "failed" or "declined";
         if (Str(item, "status") == "declined") output += "[declined]";
-        return new Entry { Type = "assistant", Blocks = { Call(id, name, preview, input), Result(id, output, images ?? [], failed) } };
+        return new Entry { Type = "assistant", Blocks = { Call(id, name, preview, input, isDiff), Result(id, output, images ?? [], failed) } };
     }
 
-    private static ContentBlock Call(string? id, string name, string preview, string input)
-        => new() { Kind = "tool_use", ToolUseId = id, ToolName = name, InputPreview = preview, InputJson = input };
+    private static ContentBlock Call(string? id, string name, string preview, string input, bool isDiff = false)
+        => new() { Kind = "tool_use", ToolUseId = id, ToolName = name, InputPreview = preview, Input = new(input, isDiff) };
 
     private static ContentBlock Result(string id, string output, List<string> images, bool failed)
         => new() { Kind = "tool_result", ToolUseId = id, Text = output, Images = images, IsError = failed };

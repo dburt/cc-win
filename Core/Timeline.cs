@@ -80,7 +80,8 @@ public sealed class ToolItem : TimelineItem
     public override ItemKind Kind => ItemKind.Tool;
     public string Name { get; init; } = "";
     public string Preview { get; init; } = "";
-    public string InputJson { get; init; } = "";
+    public string Input { get; init; } = "";
+    public bool IsDiff { get; init; }
     public string? ToolUseId { get; init; }
 
     /// <summary>Set only for a ReportFindings call, which gets its own presentation.</summary>
@@ -101,13 +102,13 @@ public sealed class ToolItem : TimelineItem
         IsError = result.IsError;
         Images = result.Images;
         IsPending = false;
-        Search = $"{Name} {Preview} {InputJson} {Result}".ToLowerInvariant();
+        Search = $"{Name} {Preview} {Input} {Result}".ToLowerInvariant();
     }
 
-    public ToolItem Seal() { Search = $"{Name} {Preview} {InputJson}".ToLowerInvariant(); return this; }
+    public ToolItem Seal() { Search = $"{Name} {Preview} {Input}".ToLowerInvariant(); return this; }
 
     public override string CopyText =>
-        $"$ {Name}\n{InputJson}\n\n--- result ---\n{Result}";
+        $"$ {Name}\n{Input}\n\n--- result ---\n{Result}";
 }
 
 /// <summary>Date divider, emitted when the conversation crosses into a new day.</summary>
@@ -294,10 +295,9 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                         IsSidechain = e.IsSidechain,
                         Name = b.ToolName ?? "tool",
                         Preview = b.InputPreview ?? "",
-                        InputJson = Cap(b.InputJson, 20_000),
+                        Input = Cap(b.Input.Text, 20_000),
+                        IsDiff = b.Input.IsDiff,
                         ToolUseId = b.ToolUseId,
-                        // Parsed from the uncapped JSON — a long report would otherwise be
-                        // truncated into unparseable JSON and lose its dedicated rendering.
                         Report = FindingsReport.TryParse(b.ToolName ?? "", b.InputJson),
                     }.Seal();
                     if (b.ToolUseId is { } id) _openTools[id] = tool;

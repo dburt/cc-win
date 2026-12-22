@@ -841,7 +841,7 @@ public sealed class MainViewModel : Observable
                     break;
                 case ToolItem tool when ShowTools:
                     sb.AppendLine($"### {tool.Name} — {tool.Preview}").AppendLine();
-                    sb.AppendLine("```json").AppendLine(tool.InputJson).AppendLine("```").AppendLine();
+                    sb.AppendLine(tool.IsDiff ? "```diff" : "```").AppendLine(tool.Input).AppendLine("```").AppendLine();
                     if (!string.IsNullOrWhiteSpace(tool.Result))
                         sb.AppendLine("```").AppendLine(tool.Result).AppendLine("```").AppendLine();
                     break;

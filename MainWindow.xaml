@@ -277,7 +277,23 @@
                                 Padding="11,8">
                             <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto"
                                           PreviewMouseWheel="OnInnerScroll">
-                                <TextBox Style="{StaticResource CodeView}" Text="{Binding InputJson, Mode=OneWay}"/>
+                                <Grid>
+                                    <TextBox Text="{Binding Input, Mode=OneWay}">
+                                        <TextBox.Style>
+                                            <Style TargetType="TextBox" BasedOn="{StaticResource CodeView}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDiff}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBox.Style>
+                                    </TextBox>
+                                    <local:DiffView Text="{Binding Input}"
+                                                    Foreground="{DynamicResource CodeTextBrush}"
+                                                    FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                                    Visibility="{Binding IsDiff, Converter={StaticResource B2V}}"/>
+                                </Grid>
                             </ScrollViewer>
                         </Border>
 

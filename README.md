@@ -20,7 +20,8 @@ Codex writes under `~/.codex/sessions`, and tails them as they grow, so a sessio
   when you scroll up.
 - **Real transcript rendering** — user and assistant messages with lightweight Markdown
   (headings, lists, tables, block quotes, fenced code), collapsible thinking blocks, and each
-  tool call paired with its result and a ✓ / ✕ / … status. Pasted and returned screenshots are
+  tool call paired with its result and a ✓ / ✕ / … status. Commands read as commands rather
+  than JSON, and edits as coloured diffs. Pasted and returned screenshots are
   rendered inline, and a date divider marks each new day.
 - **Code reviews get their own rendering.** A `ReportFindings` call is a review result, not
   plumbing, so it is not shown as a tool call: findings are grouped by file, each one a card
@@ -188,6 +189,7 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 |---|---|
 | `Core/Model.cs` | Record and content-block parsing from JSON |
 | `Core/SessionTail.cs` | Incremental byte-offset reader; rolling per-session summary |
+| `Core/ToolInput.cs` | A tool call's arguments as readable text or a diff |
 | `Core/CodexParser.cs` | Codex rollouts → the same records |
 | `Core/Agent.cs` | What differs between Claude Code and Codex: names, resume command, parser |
 | `Core/Pricing.cs` | List prices and the per-request cost estimate |
@@ -198,6 +200,7 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 | `Core/Discovery.cs` | Windows + WSL history-root discovery |
 | `MainViewModel.cs` | Polling, filtering, commands |
 | `Ui/MarkdownBlock.cs` | The lightweight Markdown renderer |
+| `Ui/DiffView.cs` | Diff text with added and removed lines tinted |
 | `MainWindow.xaml` | Layout and the per-item templates |
 | `Theme.xaml` | Control styles, and the brush keys both palettes fill |
 | `Core/ThemePalette.cs` | The light and dark colour sets |

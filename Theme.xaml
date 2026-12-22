@@ -30,6 +30,8 @@
     <SolidColorBrush x:Key="ThinkBorderBrush" Color="#FF2A2536"/>
     <SolidColorBrush x:Key="ErrorBgBrush" Color="#FF251A1A"/>
     <SolidColorBrush x:Key="ErrorBorderBrush" Color="#FF5A2B2B"/>
+    <SolidColorBrush x:Key="AddedBgBrush" Color="#FF16301F"/>
+    <SolidColorBrush x:Key="RemovedBgBrush" Color="#FF3A1D1D"/>
     <SolidColorBrush x:Key="ScrollThumbBrush" Color="#FF3A3A46"/>
     <SolidColorBrush x:Key="ScrollThumbHoverBrush" Color="#FF52525F"/>
     <SolidColorBrush x:Key="ScrollThumbDragBrush" Color="#FF6A6A78"/>

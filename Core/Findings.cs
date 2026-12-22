@@ -60,9 +60,11 @@ public sealed class FindingsReport
     private int Count(string verdict) =>
         Findings.Count(f => string.Equals(f.Verdict, verdict, StringComparison.OrdinalIgnoreCase));
 
+    public const string ToolName = "ReportFindings";
+
     public static FindingsReport? TryParse(string toolName, string? inputJson)
     {
-        if (toolName != "ReportFindings" || string.IsNullOrWhiteSpace(inputJson)) return null;
+        if (toolName != ToolName || string.IsNullOrWhiteSpace(inputJson)) return null;
 
         try
         {
