@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Data;
@@ -221,7 +220,7 @@ public sealed class MainViewModel : Observable
         CopyTextCommand = new RelayCommand(
             p => { try { Clipboard.SetText((string)p!); } catch { } },
             p => p is string { Length: > 0 });
-        ExportCommand = new RelayCommand(Export, _ => Selected is not null);
+        ExportCommand = new RelayCommand(_ => _ = ExportAsync(), _ => Selected is not null);
         ResumeCommand = new RelayCommand(Resume, _ => Selected is { IsSubagent: false });
         ExpandAllToolsCommand = new RelayCommand(() => SetToolExpansion(true));
         CollapseAllToolsCommand = new RelayCommand(() => SetToolExpansion(false));
@@ -269,6 +268,8 @@ public sealed class MainViewModel : Observable
     public event EventHandler? ScrollToEndRequested;
     public event EventHandler<int>? ScrollToItemRequested;
     public event EventHandler? UsageRequested;
+    /// <summary>Handled by a modal dialog, so the outcome is known once it returns.</summary>
+    public event EventHandler<ExportViewModel>? ExportRequested;
 
     /// <summary>Optional "--session &lt;text&gt;" filter used to pick the session opened at startup.</summary>
     public string? StartupSessionQuery { get; set; }
@@ -860,62 +861,15 @@ public sealed class MainViewModel : Observable
         }
     }
 
-    private void Export(object? _)
+    private async Task ExportAsync()
     {
-        if (Selected is not { } session) return;
+        var session = Selected;
+        await _load;
+        if (session is null || !ReferenceEquals(session, Selected)) return;
 
-        var dialog = new Microsoft.Win32.SaveFileDialog
-        {
-            Filter = "Markdown|*.md|All files|*.*",
-            FileName = Sanitize(session.Title) + ".md",
-        };
-        if (dialog.ShowDialog() != true) return;
-
-        var sb = new StringBuilder();
-        sb.AppendLine($"# {session.Title}").AppendLine();
-        sb.AppendLine($"- Session: `{session.SessionId}`");
-        sb.AppendLine($"- Directory: `{session.CwdText}`");
-        if (session.Digest.Model is { } m) sb.AppendLine($"- Model: `{m}`");
-        sb.AppendLine($"- Started: {session.Digest.FirstSeen?.ToLocalTime():f}").AppendLine();
-
-        foreach (var item in Timeline)
-        {
-            switch (item)
-            {
-                case UserItem u:
-                    sb.AppendLine("## User").AppendLine().AppendLine(u.Text).AppendLine();
-                    break;
-                case AssistantItem a:
-                    sb.AppendLine($"## {a.Speaker}").AppendLine().AppendLine(a.Text).AppendLine();
-                    break;
-                case ThinkingItem t when ShowThinking:
-                    sb.AppendLine("<details><summary>Thinking</summary>").AppendLine()
-                      .AppendLine(t.Text).AppendLine().AppendLine("</details>").AppendLine();
-                    break;
-                case ToolItem tool when ShowTools:
-                    sb.AppendLine($"### {tool.Name} — {tool.Preview}").AppendLine();
-                    sb.AppendLine(tool.IsDiff ? "```diff" : "```").AppendLine(tool.Input).AppendLine("```").AppendLine();
-                    if (!string.IsNullOrWhiteSpace(tool.Result))
-                        sb.AppendLine("```").AppendLine(tool.Result).AppendLine("```").AppendLine();
-                    break;
-            }
-        }
-
-        try
-        {
-            File.WriteAllText(dialog.FileName, sb.ToString(), new UTF8Encoding(false));
-            Status = "Exported to " + dialog.FileName;
-        }
-        catch (Exception ex)
-        {
-            Status = "Export failed: " + ex.Message;
-        }
-    }
-
-    private static string Sanitize(string name)
-    {
-        foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '-');
-        return name.Length > 60 ? name[..60].TrimEnd() : name;
+        var export = new ExportViewModel(session, Timeline.ToList());
+        ExportRequested?.Invoke(this, export);
+        if (export.Outcome is { } outcome) Status = outcome;
     }
 }
 

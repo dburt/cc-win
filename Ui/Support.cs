@@ -66,6 +66,13 @@ public sealed class InverseBoolConverter : IValueConverter
     public object ConvertBack(object? v, Type t, object? p, CultureInfo c) => v is not true;
 }
 
+/// <summary>Checks the radio button whose parameter is the bound value.</summary>
+public sealed class ChoiceConverter : IValueConverter
+{
+    public object Convert(object? v, Type t, object? p, CultureInfo c) => Equals(v, p);
+    public object? ConvertBack(object? v, Type t, object? p, CultureInfo c) => v is true ? p : Binding.DoNothing;
+}
+
 /// <summary>Collapses an element when the bound string is null or blank.</summary>
 public sealed class NonEmptyToVisibilityConverter : IValueConverter
 {

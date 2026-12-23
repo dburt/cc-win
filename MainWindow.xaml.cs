@@ -42,6 +42,7 @@ public partial class MainWindow : Window
         _vm.ScrollToEndRequested += (_, _) => ScrollToEnd();
         _vm.ScrollToItemRequested += (_, ordinal) => ScrollToOrdinal(ordinal);
         _vm.UsageRequested += (_, _) => new UsageWindow(_vm.BuildUsage) { Owner = this }.Show();
+        _vm.ExportRequested += (_, export) => new ExportWindow(export) { Owner = this }.ShowDialog();
         Loaded += (_, _) => _vm.Start();
 
         if (_openHit is { } index)

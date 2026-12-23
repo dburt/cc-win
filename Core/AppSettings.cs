@@ -12,6 +12,7 @@ public sealed class AppSettings
     public static AppSettings Current { get; } = Load();
 
     public ThemePreference Theme { get; set; } = ThemePreference.System;
+    public ExportOptions Export { get; set; } = new();
 
     // Roaming, not Local: build.sh installs to (and wipes) %LOCALAPPDATA%\ClaudeSessions.
     private static string FilePath => Path.Combine(

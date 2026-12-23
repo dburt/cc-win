@@ -54,8 +54,11 @@ Codex writes under `~/.codex/sessions`, and tails them as they grow, so a sessio
   came from, when it came from one. A login shell is used because both normally live on a
   PATH a profile sets up, and the shell stays open after the agent exits. A subagent cannot be
   resumed on its own.
-- **Export** a transcript to Markdown, reveal the `.jsonl` in Explorer, or copy the session id
-  or file path from the copy icons in the FILE details.
+- **Export** a session to a file or the clipboard. Markdown always has your prompts; you choose
+  how much of the responses (none, the final one of each turn, AI-summarised or all), tool calls
+  and thinking to add. Or save the original JSONL. The choices are remembered.
+- **Reveal** the `.jsonl` in Explorer, or copy the session id or file path from the copy icons in
+  the FILE details.
 
 ## Build
 
@@ -171,6 +174,15 @@ thread, and an in-flight scan is cancelled when the query changes. New sessions 
 re-run an active query, but a session merely *growing* does not, so results hold still while
 you click them.
 
+## How AI summaries work
+
+The app has no model access of its own. The export dialog looks for `claude`, then `llm`, first
+where the session came from, then on Windows, then in the other WSL distros. Your prompts and the
+responses are sent to the first one found, only when you export with **AI-summarised** chosen.
+Claude Code runs Haiku, with no tools and without saving a session; `llm` runs its default model,
+without logging. A response of 300 characters or fewer, or one the model skipped, is given as the
+turn's final message instead. Summaries are headed "AI summary".
+
 ## How theming works
 
 `Theme.xaml` declares one `SolidColorBrush` per themed colour; `ThemePalette` holds the two
@@ -204,15 +216,18 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 | `Core/Findings.cs` | Parses a `ReportFindings` call into its own presentable model |
 | `Core/Scanner.cs` | Lists the transcripts under each root, and whose subagent each is |
 | `Core/Discovery.cs` | Windows + WSL history-root discovery |
+| `Core/SessionExport.cs` | A session as Markdown, or a copy of its JSONL |
+| `Core/Summariser.cs` | Finds and runs `claude` or `llm` to summarise responses |
 | `MainViewModel.cs` | Polling, filtering, commands |
 | `Ui/MarkdownBlock.cs` | The lightweight Markdown renderer |
 | `Ui/DiffView.cs` | Diff text with added and removed lines tinted |
 | `MainWindow.xaml` | Layout and the per-item templates |
 | `UsageWindow.xaml` | The usage totals window |
+| `ExportWindow.xaml`, `ExportViewModel.cs` | The export dialog |
 | `Theme.xaml` | Control styles, and the brush keys both palettes fill |
 | `Core/ThemePalette.cs` | The light and dark colour sets |
 | `Core/ThemeManager.cs` | Runtime theme swapping and OS-theme detection |
-| `Core/AppSettings.cs` | The remembered appearance choice |
-| `tests/` | Parser, pricing and digest tests |
+| `Core/AppSettings.cs` | The remembered appearance and export choices |
+| `tests/` | Parser, pricing, digest and export tests |
 
 The one third-party package is `ZstdSharp.Port`, because .NET 10 cannot read zstd by itself.

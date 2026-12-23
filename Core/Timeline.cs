@@ -38,10 +38,11 @@ public abstract class TimelineItem : Observable
 public sealed class UserItem : TimelineItem
 {
     public override ItemKind Kind => ItemKind.User;
-    public string Text { get; init; } = "";
+    public string FullText { get; init; } = "";
+    public string Text => Cap(FullText, 100_000);
     public List<string> Images { get; init; } = new();
     public bool HasImages => Images.Count > 0;
-    public override string CopyText => Text;
+    public override string CopyText => FullText;
     /// <summary>A subagent's prompts come from the agent that started it.</summary>
     public string Speaker => IsSidechain ? "Prompt" : "You";
     public UserItem Seal() { Search = Text.ToLowerInvariant(); return this; }
@@ -50,12 +51,13 @@ public sealed class UserItem : TimelineItem
 public sealed class AssistantItem : TimelineItem
 {
     public override ItemKind Kind => ItemKind.Assistant;
-    public string Text { get; init; } = "";
+    public string FullText { get; init; } = "";
+    public string Text => Cap(FullText, 100_000);
     public string? Model { get; init; }
     public Agent Agent { get; init; }
     public string Speaker => Agent.Speaker();
     public bool IsCodex => Agent == Agent.Codex;
-    public override string CopyText => Text;
+    public override string CopyText => FullText;
     public AssistantItem Seal() { Search = Text.ToLowerInvariant(); return this; }
 }
 
@@ -63,10 +65,11 @@ public sealed class ThinkingItem : TimelineItem
 {
     private bool _expanded;
     public override ItemKind Kind => ItemKind.Thinking;
-    public string Text { get; init; } = "";
+    public string FullText { get; init; } = "";
+    public string Text => Cap(FullText, 60_000);
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
     public string Preview { get; init; } = "";
-    public override string CopyText => Text;
+    public override string CopyText => FullText;
     public ThinkingItem Seal() { Search = Text.ToLowerInvariant(); return this; }
 }
 
@@ -81,7 +84,8 @@ public sealed class ToolItem : TimelineItem
     public override ItemKind Kind => ItemKind.Tool;
     public string Name { get; init; } = "";
     public string Preview { get; init; } = "";
-    public string Input { get; init; } = "";
+    public string FullInput { get; init; } = "";
+    public string Input => Cap(FullInput, 20_000);
     public bool IsDiff { get; init; }
     public string? ToolUseId { get; init; }
     public string? SpawnKey { get; init; }
@@ -94,7 +98,8 @@ public sealed class ToolItem : TimelineItem
     public FindingsReport? Report { get; init; }
 
     public bool IsExpanded { get => _expanded; set => Set(ref _expanded, value); }
-    public string Result { get => _result; private set => Set(ref _result, value); }
+    public string FullResult { get => _result; private set { if (Set(ref _result, value)) Raise(nameof(Result)); } }
+    public string Result => Cap(FullResult, 20_000);
     public bool IsError { get => _isError; private set { if (Set(ref _isError, value)) Raise(nameof(StatusGlyph)); } }
     public bool IsPending { get => _pending; private set { if (Set(ref _pending, value)) Raise(nameof(StatusGlyph)); } }
     public List<string> Images { get => _images; private set { Set(ref _images, value); Raise(nameof(HasImages)); } }
@@ -104,7 +109,7 @@ public sealed class ToolItem : TimelineItem
 
     public void Complete(ContentBlock result)
     {
-        Result = Cap(result.Text, 20_000);
+        FullResult = result.Text ?? "";
         IsError = result.IsError;
         Images = result.Images;
         IsPending = false;
@@ -114,7 +119,7 @@ public sealed class ToolItem : TimelineItem
     public ToolItem Seal() { Search = $"{Name} {Preview} {Input}".ToLowerInvariant(); return this; }
 
     public override string CopyText =>
-        $"$ {Name}\n{Input}\n\n--- result ---\n{Result}";
+        $"$ {Name}\n{FullInput}\n\n--- result ---\n{FullResult}";
 }
 
 /// <summary>Date divider, emitted when the conversation crosses into a new day.</summary>
@@ -127,10 +132,11 @@ public sealed class DayItem : TimelineItem
 public sealed class NoticeItem : TimelineItem
 {
     public override ItemKind Kind => ItemKind.Notice;
-    public string Text { get; init; } = "";
+    public string FullText { get; init; } = "";
+    public string Text => Cap(FullText, 8_000);
     public string Label { get; init; } = "system";
     public bool IsError { get; init; }
-    public override string CopyText => Text;
+    public override string CopyText => FullText;
     public NoticeItem Seal() { Search = (Label + " " + Text).ToLowerInvariant(); return this; }
 }
 
@@ -196,7 +202,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                     {
                         Time = e.Timestamp,
                         IsSidechain = e.IsSidechain,
-                        Text = Cap(text, 8_000),
+                        FullText = text,
                         Label = e.Subtype ?? "system",
                     }.Seal();
                 break;
@@ -218,7 +224,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                 {
                     Time = e.Timestamp,
                     IsSidechain = e.IsSidechain,
-                    Text = Cap(injected, 8_000),
+                    FullText = injected,
                     Label = e.IsCompactSummary ? "compact summary" : e.Origin ?? "context",
                 }.Seal();
             yield break;
@@ -239,7 +245,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
         {
             Time = e.Timestamp,
             IsSidechain = e.IsSidechain,
-            Text = Cap(body, 100_000),
+            FullText = body,
             Images = images,
         }.Seal();
     }
@@ -260,7 +266,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
             {
                 Time = e.Timestamp,
                 IsSidechain = e.IsSidechain,
-                Text = msg,
+                FullText = msg,
                 Label = e.ErrorCode ?? "error",
                 IsError = true,
             }.Seal();
@@ -277,7 +283,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                     {
                         Time = e.Timestamp,
                         IsSidechain = e.IsSidechain,
-                        Text = Cap(b.Text, 100_000),
+                        FullText = b.Text,
                         Model = e.Model,
                         Agent = agent,
                     }.Seal();
@@ -289,7 +295,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                     {
                         Time = e.Timestamp,
                         IsSidechain = e.IsSidechain,
-                        Text = Cap(b.Text, 60_000),
+                        FullText = b.Text,
                         Preview = FirstLine(b.Text!),
                     }.Seal();
                     break;
@@ -301,7 +307,7 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
                         IsSidechain = e.IsSidechain,
                         Name = b.ToolName ?? "tool",
                         Preview = b.InputPreview ?? "",
-                        Input = Cap(b.Input.Text, 20_000),
+                        FullInput = b.Input.Text,
                         IsDiff = b.Input.IsDiff,
                         ToolUseId = b.ToolUseId,
                         SpawnKey = b.SpawnKey,
@@ -323,11 +329,5 @@ public sealed class TimelineBuilder(Agent agent = Agent.Claude)
     {
         var line = s.Split('\n').FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim() ?? "";
         return line.Length > 120 ? line[..120] + "…" : line;
-    }
-
-    private static string Cap(string? s, int max)
-    {
-        if (string.IsNullOrEmpty(s)) return "";
-        return s.Length <= max ? s : s[..max] + $"\n\n… truncated for display ({s.Length - max:N0} more characters)";
     }
 }
