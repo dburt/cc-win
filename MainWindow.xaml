@@ -512,6 +512,42 @@
                                         Tool="{StaticResource ToolTemplate}"
                                         Findings="{StaticResource FindingsTemplate}"
                                         Notice="{StaticResource NoticeTemplate}"/>
+        <!-- What a session is up to, taken from Tag. A closed one has no mark. -->
+        <Style x:Key="StateMark" TargetType="Path">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="StrokeThickness" Value="1.5"/>
+            <Setter Property="Data" Value="M4,0.75 A3.25,3.25 0 1 1 3.99,0.75 Z"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static local:SessionState.Closed}">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static local:SessionState.Waiting}">
+                    <Setter Property="ToolTip" Value="Waiting for you: a permission or a question"/>
+                    <Setter Property="Data" Value="M4,0 L8,4 4,8 0,4 Z"/>
+                    <Setter Property="Fill" Value="{DynamicResource WarnBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static local:SessionState.Busy}">
+                    <Setter Property="ToolTip" Value="Working"/>
+                    <Setter Property="Fill" Value="{DynamicResource LiveBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static local:SessionState.Background}">
+                    <Setter Property="ToolTip" Value="Running a background command"/>
+                    <Setter Property="Stroke" Value="{DynamicResource LiveBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static local:SessionState.Recent}">
+                    <Setter Property="ToolTip" Value="Active in the last two minutes; may not be open"/>
+                    <Setter Property="Fill" Value="{DynamicResource LiveBrush}"/>
+                    <Setter Property="Opacity" Value="0.45"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="{x:Static local:SessionState.Idle}">
+                    <Setter Property="ToolTip" Value="Open and idle"/>
+                    <Setter Property="Stroke" Value="{DynamicResource FaintBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
 
     <Window.InputBindings>
@@ -613,6 +649,34 @@
                                   IsChecked="{Binding ShowClaude}" ToolTip="List Claude Code sessions"/>
                     <ToggleButton Style="{StaticResource PillToggle}" Content="Codex" Margin="6,0,0,0"
                                   IsChecked="{Binding ShowCodex}" ToolTip="List Codex sessions"/>
+                    <ToggleButton Style="{StaticResource PillToggle}" Content="Open" Margin="14,0,0,0"
+                                  IsChecked="{Binding OpenOnly}">
+                        <ToggleButton.ToolTip>
+                            <StackPanel>
+                                <TextBlock Text="List only open or recently active sessions" Margin="0,0,0,4"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,1">
+                                    <Path Style="{StaticResource StateMark}" Tag="{x:Static local:SessionState.Waiting}"/>
+                                    <TextBlock Text="Waiting for you: a permission or a question"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,1">
+                                    <Path Style="{StaticResource StateMark}" Tag="{x:Static local:SessionState.Busy}"/>
+                                    <TextBlock Text="Working"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,1">
+                                    <Path Style="{StaticResource StateMark}" Tag="{x:Static local:SessionState.Background}"/>
+                                    <TextBlock Text="Running a background command"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,1">
+                                    <Path Style="{StaticResource StateMark}" Tag="{x:Static local:SessionState.Recent}"/>
+                                    <TextBlock Text="Active in the last two minutes; may not be open"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,1">
+                                    <Path Style="{StaticResource StateMark}" Tag="{x:Static local:SessionState.Idle}"/>
+                                    <TextBlock Text="Open and idle"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </ToggleButton.ToolTip>
+                    </ToggleButton>
                 </StackPanel>
 
                 <TreeView x:Name="SessionTree" Grid.Row="2" ItemsSource="{Binding Projects}"
@@ -630,9 +694,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <StackPanel Orientation="Horizontal">
-                                        <Border Width="6" Height="6" CornerRadius="3" Margin="0,0,6,0"
-                                                Background="{DynamicResource LiveBrush}" VerticalAlignment="Center"
-                                                Visibility="{Binding HasLive, Converter={StaticResource B2V}}"/>
+                                        <Path Style="{StaticResource StateMark}" Tag="{Binding State}"/>
                                         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5"
                                                    TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
@@ -650,10 +712,7 @@
                                                   ItemsSource="{Binding Subagents}">
                             <StackPanel Margin="0,4,6,5">
                                 <StackPanel Orientation="Horizontal">
-                                    <Border Width="6" Height="6" CornerRadius="3" Margin="0,0,6,0"
-                                            Background="{DynamicResource LiveBrush}" VerticalAlignment="Center"
-                                            Visibility="{Binding IsLive, Converter={StaticResource B2V}}"
-                                            ToolTip="Active in the last two minutes"/>
+                                    <Path Style="{StaticResource StateMark}" Tag="{Binding State}"/>
                                     <TextBlock Text="{Binding Title}" FontSize="12.5"
                                                TextTrimming="CharacterEllipsis" MaxWidth="250"
                                                ToolTip="{Binding Title}"/>

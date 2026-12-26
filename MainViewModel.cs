@@ -16,6 +16,7 @@ public sealed class SessionVM : Observable
     private bool _visible = true;
     private bool _expanded;
     private bool _treeSelected;
+    private SessionState _state;
     private string? _givenTitle;
 
     public SessionVM(FileFact fact, ProjectVM project)
@@ -79,10 +80,37 @@ public sealed class SessionVM : Observable
     public string BranchText => Digest.GitBranch ?? "";
     public string CwdText => Digest.Cwd is { } c ? Discovery.PrettyPath(c) : Project.DisplayPath;
 
-    public DateTimeOffset? LastActivity => Digest.LastSeen ?? new DateTimeOffset(LastWriteUtc, TimeSpan.Zero);
+    /// <summary>
+    /// When this session or any of its subagents last did something: the newest record's timestamp.
+    /// The file's write time only stands in for a transcript without one, because the tools also
+    /// write bookkeeping records to sessions where nothing is happening.
+    /// </summary>
+    public DateTimeOffset LastActivity => Subagents.Select(s => s.LastActivity)
+        .Append(Digest.LastSeen ?? new DateTimeOffset(LastWriteUtc, TimeSpan.Zero))
+        .Max();
 
-    /// <summary>Written to within the last two minutes — i.e. a session that is probably running now.</summary>
-    public bool IsLive => (DateTime.UtcNow - LastWriteUtc).TotalSeconds < 120;
+    /// <summary>The most pressing of this session's own state and its subagents'.</summary>
+    public SessionState State { get => _state; private set => Set(ref _state, value); }
+
+    /// <summary>
+    /// Brings up to date what changes without the file growing. <paramref name="parentOpen"/> is what
+    /// the registry says of the session a subagent belongs to, as subagents are not listed in it.
+    /// </summary>
+    public void Tick(DateTimeOffset now, SessionRegistry registry, SessionState? parentOpen = null)
+    {
+        var open = IsSubagent ? parentOpen : registry.StateOf(Root, SessionId);
+        foreach (var sub in Subagents) sub.Tick(now, registry, open);
+        Sorting.Sort(Subagents, ByActivity);
+
+        var recent = now - LastActivity < TimeSpan.FromMinutes(2) ? SessionState.Recent : SessionState.Closed;
+        var own = !IsSubagent ? open ?? recent
+                : open == SessionState.Closed ? SessionState.Closed : recent;
+        State = Subagents.Select(s => s.State).Append(own).Max();
+        Raise(nameof(Ago));
+    }
+
+    public static readonly Comparison<SessionVM> ByActivity =
+        (a, b) => b.LastActivity.CompareTo(a.LastActivity);
 
     public string Haystack => $"{Title} {SessionId} {CwdText} {BranchText} {ModelText}".ToLowerInvariant();
 
@@ -109,9 +137,9 @@ public sealed class SessionVM : Observable
 
     public void NotifyChanged()
     {
-        Raise(nameof(Title)); Raise(nameof(Ago)); Raise(nameof(SizeText));
+        Raise(nameof(Title)); Raise(nameof(SizeText));
         Raise(nameof(TurnsText)); Raise(nameof(ModelText)); Raise(nameof(TokensText));
-        Raise(nameof(BranchText)); Raise(nameof(CwdText)); Raise(nameof(IsLive));
+        Raise(nameof(BranchText)); Raise(nameof(CwdText));
         Raise(nameof(LastActivity)); Raise(nameof(Digest)); Raise(nameof(SubagentsText));
     }
 }
@@ -145,8 +173,8 @@ public sealed class ProjectVM : Observable
 
     public string Name => System.IO.Path.GetFileName(DisplayPath.TrimEnd('/', '\\')) is { Length: > 0 } n ? n : DisplayPath;
     public string CountText => $"{Sessions.Count(s => s.IsVisible)}";
-    public bool HasLive => Sessions.Any(s => s.IsLive);
-    public DateTime Newest => Sessions.Count == 0 ? DateTime.MinValue : Sessions.Max(s => s.LastWriteUtc);
+    public SessionState State => Sessions.Where(s => s.IsVisible).Select(s => s.State).DefaultIfEmpty().Max();
+    public DateTimeOffset Newest => Sessions.Count == 0 ? DateTimeOffset.MinValue : Sessions.Max(s => s.LastActivity);
 
     /// <summary>
     /// Prefer a cwd recorded inside the transcripts over the lossy folder-name encoding — but one
@@ -167,7 +195,7 @@ public sealed class ProjectVM : Observable
     public void NotifyChanged()
     {
         Raise(nameof(CountText));
-        Raise(nameof(HasLive));
+        Raise(nameof(State));
     }
 }
 
@@ -206,7 +234,7 @@ public sealed class MainViewModel : Observable
     private string _sessionFilter = "";
     private string _transcriptFilter = "";
     private bool _showThinking = true, _showTools = true, _showNotices, _follow = true;
-    private bool _showClaude = true, _showCodex = true;
+    private bool _showClaude = true, _showCodex = true, _openOnly;
     private string _status = "Starting up…";
     private bool _autoSelected;
 
@@ -354,8 +382,21 @@ public sealed class MainViewModel : Observable
     public bool ShowThinking { get => _showThinking; set { if (Set(ref _showThinking, value)) RefreshTimelineView(); } }
     public bool ShowTools { get => _showTools; set { if (Set(ref _showTools, value)) RefreshTimelineView(); } }
     public bool ShowNotices { get => _showNotices; set { if (Set(ref _showNotices, value)) RefreshTimelineView(); } }
-    public bool ShowClaude { get => _showClaude; set { if (Set(ref _showClaude, value)) OnAgentFilterChanged(); } }
-    public bool ShowCodex { get => _showCodex; set { if (Set(ref _showCodex, value)) OnAgentFilterChanged(); } }
+    public bool ShowClaude { get => _showClaude; set { if (Set(ref _showClaude, value)) OnSessionPillChanged(); } }
+    public bool ShowCodex { get => _showCodex; set { if (Set(ref _showCodex, value)) OnSessionPillChanged(); } }
+    public bool OpenOnly
+    {
+        get => _openOnly;
+        set
+        {
+            if (!Set(ref _openOnly, value)) return;
+            OnSessionPillChanged();
+            // Once, not on every poll, so the user can still collapse them.
+            if (value)
+                foreach (var s in _sessions.Values.Where(s => s.IsVisible))
+                    if (s.Subagents.Any(sub => sub.IsVisible)) s.IsExpanded = true;
+        }
+    }
     public bool Follow { get => _follow; set { if (Set(ref _follow, value) && value) ScrollToEndRequested?.Invoke(this, EventArgs.Empty); } }
 
     public ThemePreference Theme
@@ -405,7 +446,12 @@ public sealed class MainViewModel : Observable
         try
         {
             var roots = ExtraRoots.ToList();
-            var facts = await Task.Run(() => Scanner.Scan(roots));
+            var (facts, registry) = await Task.Run(() =>
+            {
+                var found = Scanner.Scan(roots);
+                var claude = found.Where(f => f.Agent == Agent.Claude).Select(f => f.Root).Distinct();
+                return (found, SessionRegistry.Read(claude));
+            });
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pending = new List<(SessionVM Session, FileFact Fact)>();
@@ -464,13 +510,13 @@ public sealed class MainViewModel : Observable
                 session.Project.AdoptRealPath();
             }
 
+            // One clock reading, so that dots, labels, order and the Open filter all agree.
+            var now = DateTimeOffset.Now;
             foreach (var project in Projects)
             {
-                project.NotifyChanged();
-                Sorting.Sort(project.Sessions, SessionOrder);
+                foreach (var session in project.Sessions) session.Tick(now, registry);
+                Sorting.Sort(project.Sessions, SessionVM.ByActivity);
             }
-            foreach (var parent in pending.Select(p => p.Session.Parent).OfType<SessionVM>().Distinct())
-                Sorting.Sort(parent.Subagents, SessionOrder);
             if (addedProject || pending.Count > 0) Sorting.Sort(Projects, ProjectOrder);
 
             ApplySessionFilter();
@@ -484,7 +530,7 @@ public sealed class MainViewModel : Observable
             if (!_autoSelected && Projects.Count > 0)
             {
                 _autoSelected = true;
-                var newest = _sessions.Values.OrderBy(s => s.IsSubagent).ThenByDescending(s => s.LastWriteUtc);
+                var newest = _sessions.Values.OrderBy(s => s.IsSubagent).ThenByDescending(s => s.LastActivity);
                 Selected = StartupSessionQuery is { Length: > 0 } q
                     ? newest.FirstOrDefault(s => s.Haystack.Contains(q.ToLowerInvariant())) ?? newest.First()
                     : newest.FirstOrDefault();
@@ -521,20 +567,17 @@ public sealed class MainViewModel : Observable
         }
     }
 
-    private static readonly Comparison<SessionVM> SessionOrder =
-        (a, b) => b.LastWriteUtc.CompareTo(a.LastWriteUtc);
-
     private static readonly Comparison<ProjectVM> ProjectOrder =
         (a, b) => b.Newest.CompareTo(a.Newest);
 
     private void UpdateStatus(int fileCount)
     {
-        var live = _sessions.Values.Count(s => s.IsLive);
+        var open = _sessions.Values.Count(s => !s.IsSubagent && s.State != SessionState.Closed);
         var roots = Projects.Select(p => p.RootLabel).Distinct().Count();
         Status = fileCount == 0
             ? "No transcripts found. Checked ~/.claude/projects and ~/.codex/sessions on Windows and in every WSL distro."
             : $"{fileCount} sessions across {Projects.Count} projects, {roots} location{(roots == 1 ? "" : "s")}"
-              + (live > 0 ? $" · {live} active now" : "");
+              + (open > 0 ? $" · {open} open" : "");
     }
 
     // ---------- content search ----------
@@ -575,7 +618,7 @@ public sealed class MainViewModel : Observable
         var group = _resultGroup;
 
         // Newest first, so the most relevant sessions fill the result cap.
-        var targets = _sessions.Values.Where(s => IsShown(s.Agent)).OrderByDescending(s => s.LastWriteUtc).ToList();
+        var targets = _sessions.Values.Where(IsShown).OrderByDescending(s => s.LastActivity).ToList();
 
         SearchOutcome outcome;
         try
@@ -743,9 +786,11 @@ public sealed class MainViewModel : Observable
         }
     }
 
-    private bool IsShown(Agent agent) => agent == Agent.Codex ? ShowCodex : ShowClaude;
+    /// <summary>Whether the pills above the session list let this session through.</summary>
+    private bool IsShown(SessionVM session) =>
+        (session.IsCodex ? ShowCodex : ShowClaude) && (!OpenOnly || session.State != SessionState.Closed);
 
-    private void OnAgentFilterChanged()
+    private void OnSessionPillChanged()
     {
         ApplySessionFilter();
         QueueContentSearch();
@@ -767,18 +812,18 @@ public sealed class MainViewModel : Observable
 
     private bool ApplyFilter(SessionVM session, string needle)
     {
-        if (!IsShown(session.Agent)) return session.IsVisible = false;
-
         var inSubagent = false;
         foreach (var sub in session.Subagents) inSubagent |= ApplyFilter(sub, needle);
         if (needle.Length > 0 && inSubagent) session.IsExpanded = true;
 
         // Metadata match or a message inside it matched — otherwise searching for a
         // phrase you only ever said mid-conversation empties the whole session list.
+        // A session the pills hide still lists if one of its subagents does, to hold it.
         return session.IsVisible = inSubagent
-                                   || needle.Length == 0
-                                   || session.Haystack.Contains(needle, StringComparison.Ordinal)
-                                   || _contentMatches.Contains(session.Path);
+                                   || IsShown(session)
+                                   && (needle.Length == 0
+                                       || session.Haystack.Contains(needle, StringComparison.Ordinal)
+                                       || _contentMatches.Contains(session.Path));
     }
 
     // ---------- commands ----------

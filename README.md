@@ -11,13 +11,26 @@ Codex writes under `~/.codex/sessions`, and tails them as they grow, so a sessio
 - **Finds every transcript automatically** — `.claude\projects` and `.codex\sessions` under
   `%USERPROFILE%` on Windows *and* under every home in every installed WSL distro, reached over
   `\\wsl.localhost`. Sessions are grouped by project, whichever tool ran them, and sorted
-  most-recent-first; the **Claude** and **Codex** pills above the list hide either.
+  most-recent-first; the **Claude** and **Codex** pills above the list hide either, and
+  **Open** lists only the sessions with a mark.
+- **Open sessions are marked** by what they are doing. A project shows the most pressing mark
+  among its listed sessions, in this order:
+
+  | Mark | Meaning |
+  |---|---|
+  | Amber diamond | Waiting for you: a permission or a question |
+  | Green dot | Working |
+  | Green ring | Running a background command |
+  | Faded green dot | Active in the last two minutes; may not be open |
+  | Grey ring | Open and idle |
+
+  Claude Code sessions are read from `~/.claude/sessions`, checking that each process is still
+  running. Codex sessions, and histories without that folder, only get the faded dot.
 - **Subagents nest under the session that started them.** Each has its own transcript, tokens
   and cost; the parent's details show what its subagents cost on top of its own. The call that
   started a subagent has an **Open subagent** link, and the subagent links back.
 - **Live tailing.** A one-second poll reads only the bytes appended since the last read, so a
-  running session appears turn by turn. A green dot marks sessions written to in the last two
-  minutes; **Follow** keeps the view pinned to the newest message and releases automatically
+  running session appears turn by turn. **Follow** keeps the view pinned to the newest message and releases automatically
   when you scroll up.
 - **Real transcript rendering** — user and assistant messages with lightweight Markdown
   (headings, lists, tables, block quotes, fenced code), collapsible thinking blocks, and each
@@ -214,6 +227,7 @@ synchronously, part-way through the swap, while the remaining brushes are still 
 | `Core/Timeline.cs` | Records → renderable items, and tool-call/result pairing |
 | `Core/SearchIndex.cs` | Lazy per-session text index and the cross-session search |
 | `Core/Findings.cs` | Parses a `ReportFindings` call into its own presentable model |
+| `Core/SessionRegistry.cs` | Which sessions Claude Code has open, and what each is doing |
 | `Core/Scanner.cs` | Lists the transcripts under each root, and whose subagent each is |
 | `Core/Discovery.cs` | Windows + WSL history-root discovery |
 | `Core/SessionExport.cs` | A session as Markdown, or a copy of its JSONL |
